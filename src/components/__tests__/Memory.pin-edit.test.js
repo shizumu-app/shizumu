@@ -49,10 +49,14 @@ async function until(predicate, what) {
 
 const para = (text) => ({ type: "paragraph", attrs: { pinId: "p1" }, content: [{ type: "text", text }] });
 const docOf = (...nodes) => ({ type: "doc", content: nodes });
+// Two days old: memory opens on "this month" (the last 30 days), and a
+// fixed date aged out of it on 2026-11-15, when every test here timed out
+// waiting for a row the filter had hidden.
+const RECENT = new Date(Date.now() - 2 * 86400000).toISOString();
 const row = (content) => ({
   id: "p1", lineage_id: null, source_page_id: "q", object_type: "note", title: "renamed on the phone",
   content, status: "open", position: 0, auto_insert: 0,
-  created_at: "2026-10-16T00:00:00Z", updated_at: "2026-10-16T00:00:00Z",
+  created_at: RECENT, updated_at: RECENT,
 });
 
 async function openPinsAndEdit(target, word) {

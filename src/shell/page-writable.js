@@ -80,6 +80,7 @@
 
 import { getLocalDateStr } from "../lib/utils.js";
 import { handedOutAsToday } from "../lib/today-page.js";
+import { dayLabel } from "./page-model.js";
 
 /**
  * @param {object} [args]
@@ -92,6 +93,9 @@ import { handedOutAsToday } from "../lib/today-page.js";
  * @param {string | null} [args.todayPageId]  the id of the page the backend
  *   last handed out as today (`get_or_create_today`); writable by identity
  *   until the clock moves past its date. See the section above.
+ * @param {boolean} [args.allowEarlierEdits]  the writer's `edit_earlier_pages`
+ *   setting (0.8.3, story S3). On, an earlier page takes writing where it
+ *   is; a closed page stays done either way. Off by default.
  * @returns {boolean} true when the canvas must refuse edits.
  */
 export function pageReadonly({
@@ -99,6 +103,7 @@ export function pageReadonly({
   trailMode = null,
   todayDateStr = getLocalDateStr(),
   todayPageId = null,
+  allowEarlierEdits = false,
 } = {}) {
   if (!page) return false;
   if (page.is_open === false) return true;
@@ -106,6 +111,17 @@ export function pageReadonly({
   const date = typeof page.date === "string" && page.date ? page.date : null;
   if (!date) return false;
   // The desktop's Page.svelte asks the same question of the same module.
+  if (handedOutAsToday({ page, todayPageId, todayDateStr })) return false;
+  if (allowEarlierEdits) return false;
+  return date !== todayDateStr;
+}
+
+/** Is this page from an earlier day, as the date arm judges it: dated, not
+ *  on a continuous trail, not the page the backend handed out as today. */
+function isEarlierDay({ page, trailMode, todayDateStr, todayPageId }) {
+  if (!page || trailMode === "continuous") return false;
+  const date = typeof page.date === "string" && page.date ? page.date : null;
+  if (!date) return false;
   if (handedOutAsToday({ page, todayPageId, todayDateStr })) return false;
   return date !== todayDateStr;
 }
@@ -151,11 +167,12 @@ export function pageReadonly({
  * @returns {string | null}  null when the page takes writing, which is the
  *   ordinary case and renders nothing at all.
  */
-export function readonlyNote({ page = null, trailMode = null, todayDateStr, todayPageId = null } = {}) {
+export function readonlyNote({ page = null, trailMode = null, todayDateStr, todayPageId = null, allowEarlierEdits = false } = {}) {
   const readonly = pageReadonly({
     page,
     trailMode,
     todayPageId,
+    allowEarlierEdits,
     // Forwarded only when given, so production keeps the real clock and a
     // test keeps its fixture. reading-view.js spells it the same way and
     // for the same reason.
@@ -167,6 +184,47 @@ export function readonlyNote({ page = null, trailMode = null, todayDateStr, toda
   // it is the one `pageReadonly` checks first. A page can be both — a
   // closed page from last week — and "done" is what the writer did to it,
   // while the date is only when.
-  if (page?.is_open === false) return "this page is done. write on today's page.";
-  return "this is an earlier day. write on today's page.";
+  if (page?.is_open === false) return DONE_NOTE;
+  return EARLIER_NOTE;
+}
+
+const DONE_NOTE = "this page is done. write on today's page.";
+const EARLIER_NOTE = "an earlier day — read only.";
+
+// ── AND WHAT THE WRITER CAN DO ABOUT IT (0.8.3, story S3) ─────────────
+//
+// A pin's "open the page it came from" lands on the writing surface, and
+// on an earlier day that surface used to say only that it would not take
+// writing. The owner's report: "when user back to an old page he wants to
+// enter it and edit it and ui needs to be clear". So the note carries its
+// ways on — `write today`, and `edit earlier pages`, which turns the
+// setting on and makes this same page writable where it is — and with the
+// setting on the canvas says which day is being edited, beside `today`.
+// One function decides all three, from the same inputs as pageReadonly,
+// so the line and the canvas cannot disagree.
+
+/**
+ * @param {object} [args]  pageReadonly's, allowEarlierEdits included
+ * @returns {{ kind: "readonly"|"editing"|"done", text: string,
+ *             choices: { id: "today"|"allow", label: string }[] } | null}
+ *   null on a page that is simply writable: today's, a continuous trail's.
+ */
+export function earlierPageMark({ page = null, trailMode = null, todayDateStr = getLocalDateStr(), todayPageId = null, allowEarlierEdits = false } = {}) {
+  if (!page) return null;
+  if (page.is_open === false) {
+    return { kind: "done", text: DONE_NOTE, choices: [{ id: "today", label: "write today" }] };
+  }
+  if (!isEarlierDay({ page, trailMode, todayDateStr, todayPageId })) return null;
+  if (allowEarlierEdits) {
+    return {
+      kind: "editing",
+      text: `editing ${dayLabel(page.date, { todayDateStr })}`,
+      choices: [{ id: "today", label: "today" }],
+    };
+  }
+  return {
+    kind: "readonly",
+    text: EARLIER_NOTE,
+    choices: [{ id: "today", label: "write today" }, { id: "allow", label: "edit earlier pages" }],
+  };
 }

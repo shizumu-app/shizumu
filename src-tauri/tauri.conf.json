@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "shizumu",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "identifier": "app.shizumu.Shizumu",
   "build": {
     "frontendDist": "../dist",
@@ -20,6 +20,7 @@
         "resizable": true,
         "fullscreen": false,
         "decorations": false,
+        "dragDropEnabled": false,
         "create": false
       }
     ],
@@ -77,5 +78,10 @@
     "resources": [
       "resources/app.shizumu.Shizumu.metainfo.xml"
     ]
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": { "schemes": ["shizumu"] }
+    }
   }
 }

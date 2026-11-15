@@ -29,7 +29,6 @@
   import { ordinalOf } from "../lib/page-ordinal.js";
   import { navPush, navClose, subscribe as navSubscribe } from "../lib/navstack.js";
   import { verticalFlick } from "../lib/gestures.js";
-  import { canCreateNewPage } from "../lib/pageCapabilities.js";
   import { atLastPage } from "../lib/page-rail-state.js";
   import { shouldCollapseHeader } from "../lib/header-collapse.js";
   import {
@@ -65,10 +64,14 @@
   import { pageNavStep } from "../lib/page-nav-keys.js";
   import { SYNC_JOINED } from "../lib/sync-joined.js";
   import { pinsPanelPlacement, dockedSheetWidth, DOCK_PANEL_WIDTH } from "../lib/pins-dock.js";
-  import { handedOutAsToday } from "../lib/today-page.js";
+  import { pageReadonly, earlierPageMark } from "../shell/page-writable.js";
+  import { captureNodes, linkFor } from "../lib/desktop-actions.js";
+  import { writeClipboard } from "../lib/clipboard-write.js";
+  import { watchTextFocus } from "../lib/text-focus.js";
+  import { earlierEdits, loadEarlierEdits, setEarlierEdits } from "../lib/earlier-edits-flag.js";
 
-  /** @type {{ onNavigateMemory: () => void, currentTone: string, onToneChange: (t: string) => void, currentFontFamily: string, onFontFamilyChange: (f: string) => void, currentFontSize: number, onFontSizeChange: (n: number) => void, onDeleteAll: () => void, continueFocus: any }} */
-  let { onNavigateMemory = () => {}, currentTone = "cream", onToneChange = () => {}, currentFontFamily = "lora", onFontFamilyChange = () => {}, currentFontSize = 16, onFontSizeChange = () => {}, onDeleteAll = () => {}, continueFocus = null } = $props();
+  /** @type {{ onNavigateMemory: () => void, currentTone: string, onToneChange: (t: string) => void, currentFontFamily: string, onFontFamilyChange: (f: string) => void, currentFontSize: number, onFontSizeChange: (n: number) => void, onDeleteAll: () => void, continueFocus: any, desktopIntent?: any }} */
+  let { onNavigateMemory = () => {}, currentTone = "cream", onToneChange = () => {}, currentFontFamily = "lora", onFontFamilyChange = () => {}, currentFontSize = 16, onFontSizeChange = () => {}, onDeleteAll = () => {}, continueFocus = null, desktopIntent = null } = $props();
 
   let showSettings = $state(false);
   // Which tab Settings should land on when it next opens. Reset to the
@@ -125,6 +128,10 @@
     return unwatch;
   });
   let keyboardOpen = $state(false);
+  // Is the writer in a text field: a focus fact (text-focus.js), for the
+  // gesture gate that used to ask keyboardOpen.
+  let typingInText = $state(false);
+  $effect(() => watchTextFocus((t) => { typingInText = t; }));
   $effect(() => {
     const unwatch = watchKeyboardOpen((open) => { keyboardOpen = open; });
     return unwatch;
@@ -226,12 +233,56 @@
     if (result?.page?.id != null) todayPageId = result.page.id;
     return result;
   }
+  // The writer's edit earlier pages setting (0.8.3, story S3), published
+  // by earlier-edits-flag.js so turning it on from the page's own line
+  // opens this page in place.
+  let allowEarlierEdits = $state(false);
+  $effect(() => earlierEdits.subscribe((on) => { allowEarlierEdits = on; }));
+  $effect(() => { loadEarlierEdits(); });
+
+  // ONE RULE FOR BOTH TREES since 0.8.3: page-writable.js's pageReadonly,
+  // the phone's own, instead of a copy here that had to be kept in step.
+  // The leading guards keep this tree's two stricter edges: no page, and an
+  // undated page off a continuous trail, are not writable here.
   let isWritable = $derived(
-    page?.is_open !== false &&
-      (page?.date === todayStr ||
-        currentTrailMode === "continuous" ||
-        handedOutAsToday({ page, todayPageId, todayDateStr: todayStr }))
+    !!page &&
+      (!!page.date || currentTrailMode === "continuous") &&
+      !pageReadonly({ page, trailMode: currentTrailMode, todayDateStr: todayStr, todayPageId, allowEarlierEdits })
   );
+
+  // What the canvas says an earlier page allows, and its ways on (story S3):
+  // the same function the phone renders, from the same inputs as isWritable.
+  let earlierMark = $derived(
+    page ? earlierPageMark({ page, trailMode: currentTrailMode, todayDateStr: todayStr, todayPageId, allowEarlierEdits }) : null
+  );
+  // A launch's ask of this page (0.8.3, App.svelte's drainDesktopActions):
+  // applied once, and only when the page it names is the one on screen and
+  // its editor is up — continueFocus loads asynchronously.
+  let appliedIntentSeq = 0;
+  $effect(() => {
+    const intent = desktopIntent;
+    if (!intent || intent.seq === appliedIntentSeq) return;
+    if (!page || page.id !== intent.pageId || !flowModeRef) return;
+    appliedIntentSeq = intent.seq;
+    if (intent.capture) {
+      if (isWritable) flowModeRef.appendNodesToDoc?.(captureNodes(intent.capture));
+      else console.warn("capture: today's page is not writable");
+    }
+    if (intent.attach) flowModeRef.attachFromPath?.(intent.attach);
+    if (intent.revealPin) {
+      // The editor may still be laying the page out; a few frames' grace.
+      let tries = 24;
+      const reveal = () => { if (!flowModeRef?.scrollToPinId?.(intent.revealPin) && --tries > 0) requestAnimationFrame(reveal); };
+      reveal();
+    }
+  });
+
+  async function runEarlierChoice(id) {
+    if (id === "today") { await loadToday(); return; }
+    if (id === "allow") {
+      try { await setEarlierEdits(true); } catch (err) { console.error("edit earlier pages:", err); }
+    }
+  }
 
   // Midnight detection state. When the local clock crosses midnight while the
   // app is open, the user's current "today" page becomes a "past" page (the
@@ -365,10 +416,16 @@
   // because the editor did not hold the pin's node (pin-edit-route.js).
   async function followStoredPage(again = true) {
     if (page?.id) {
+      const readFor = page.id;
       try {
         const result = page.lineage_mode === "continuous" && page.lineage_id
           ? await getCanonicalTrailPage(page.lineage_id)
           : await getPage(...pageAddress(page));
+        // The writer moved to another page while this read was out (→ today,
+        // the rail, memory): the read is of a page no longer open, and
+        // showing it would put that page back under the new page's date
+        // (S3.104-laptop, 2026-11-14). The next pull reads the new page.
+        if (page?.id !== readFor) return;
         if (result) {
           page = result.page;
           lines = result.lines || [];
@@ -991,8 +1048,10 @@
   async function handleRailNew() {
     if (!page) return;
     const today = getLocalDateStr();
-    // "+" only makes sense on today's rail — new pages go under today.
-    if (viewingDate !== today) return;
+    // New pages go under today, from any day (0.8.3, story S3 claim 107,
+    // the phone's rule): "+" on an earlier page makes today's next page and
+    // goes there. It used to return here and do nothing at all, which loom's
+    // drafter found (S3 draft 2) — a control that silently does nothing.
     // Always allow creating a new page. Empty drafts are visible on the rail
     // (so the click feels alive) but stay out of memory and prev/next via
     // is_page_relevant. cleanup_orphan_pages sweeps untouched ones on launch.
@@ -1276,9 +1335,10 @@
     // above stays as belt-and-braces for touches starting inside a
     // scrollable directly.
     overlayOpen: () => showSettings || navSnap.depth > 0,
-    // The soft keyboard being open means the user is typing — a flick must
-    // never fire mid-keystroke.
-    keyboardOpen: () => keyboardOpen,
+    // A flick must never fire mid-keystroke. Asked of focus, not of the
+    // keyboard store (text-focus.js): a frozen viewport kept that true for
+    // a whole session and the flick never armed again.
+    typing: () => typingInText,
     scrollEl: () => flowModeRef?.getScrollEl?.() ?? null,
   }}
 >
@@ -1359,7 +1419,7 @@
                   if (result) await loadPage(result, f.date);
                 }}
                 onNewPage={handleRailNew}
-                canNewPage={canCreateNewPage(viewingDate, getLocalDateStr())}
+                canNewPage={!!page}
               />
             </div>
             <!-- pins sits on line 2 with trail and pages, not up on line 1
@@ -1375,7 +1435,7 @@
                   currentPageNumber={page.page_number}
                   onSelect={(f) => handleRailSelect(f.id)}
                   onNew={handleRailNew}
-                  canNew={canCreateNewPage(viewingDate, getLocalDateStr())}
+                  canNew={!!page}
                 />
               {/if}
               <div class="eh-actions">
@@ -1421,6 +1481,15 @@
       <div class="page-body" style="--slide-x: {navDirection > 0 ? '2rem' : '-2rem'}">
       <!-- Focus declaration -->
       <div class="top-zone">
+        {#if earlierMark}
+          <p class="earlier-mark label" data-mark={earlierMark.kind}>
+            <span>{earlierMark.text}</span>
+            {#each earlierMark.choices as choice (choice.id)}
+              <span aria-hidden="true"> · </span>
+              <button type="button" class="earlier-choice" data-choice={choice.id} onclick={() => runEarlierChoice(choice.id)}>{choice.label}</button>
+            {/each}
+          </p>
+        {/if}
         <WhatMattersNow
           pageId={page.id}
           value={page.what_matters_now}
@@ -1510,7 +1579,7 @@
               if (result) await loadPage(result, f.date);
             }}
             onNewPage={handleRailNew}
-            canNewPage={canCreateNewPage(viewingDate, getLocalDateStr())}
+            canNewPage={!!page}
           />
         {/if}
       </div>
@@ -1592,6 +1661,7 @@
     onNavigate={handleMentionNavigate}
     currentTrail={isWritable && page?.lineage_id && currentLineageName ? { id: page.lineage_id, name: currentLineageName } : null}
     onManageTrail={(action) => window.dispatchEvent(new CustomEvent("shizumu:manage-trail", { detail: { action } }))}
+    onCopyLink={page?.id ? () => writeClipboard({ text: linkFor("page", page.id) }).catch((err) => console.error("copy link:", err)) : null}
   />
 
   <!-- Bottom action bar — visible on phones/tablets only (CSS-gated at
@@ -1952,6 +2022,25 @@
   .word-ct {
     font-size: 0.625rem;
     color: var(--ink-soft);
+  }
+
+  /* Story S3: an earlier page says what it allows, and its ways on. */
+  .earlier-mark {
+    margin: 0;
+    font-size: 0.6875rem;
+    color: var(--ink-soft);
+    padding: 0.1875rem 0 0.5rem;
+  }
+  .earlier-choice {
+    all: unset;
+    cursor: pointer;
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .earlier-choice:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
   }
 
   .save-failing {

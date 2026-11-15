@@ -4,13 +4,17 @@
   import { buildMentionLabel, mentionParts } from "../lib/mention-label.js";
 
   /** @type {{ open: boolean, onClose: () => void, onNavigate: (pageId: string) => void,
-   *   currentTrail?: {id: string, name: string}|null, onManageTrail?: (action: "rename"|"delete") => void }} */
+   *   currentTrail?: {id: string, name: string}|null, onManageTrail?: (action: "rename"|"delete") => void,
+   *   onCopyLink?: (() => void) | null }} */
   let {
     open = false,
     onClose = () => {},
     onNavigate = () => {},
     currentTrail = null,
     onManageTrail = () => {},
+    // 0.8.3 (story desktop-shizumu-links, claim 130): copy a shizumu://
+    // link to the page on screen. Null where there is no page to link.
+    onCopyLink = null,
   } = $props();
 
   let query = $state("");
@@ -29,7 +33,7 @@
       ]);
       if (lins && lins.length) lineagesCache = lins;
       const seen = new Set();
-      const next = trailActions(trimmed);
+      const next = [...pageActions(trimmed), ...trailActions(trimmed)];
       for (const row of rows) {
         if (seen.has(row.page_id)) continue;
         seen.add(row.page_id);
@@ -61,6 +65,16 @@
     ].filter((a) => a.words.some((w) => w.startsWith(typed)));
   }
 
+  /** "copy link to this page", once the query starts "copy" or "link" —
+   *  the trail actions' rule, so an empty Enter still opens a page. */
+  function pageActions(q) {
+    if (!onCopyLink) return [];
+    const typed = q.trim().toLowerCase();
+    if (typed.length < 2) return [];
+    return [{ action: "copy-link", words: ["copy", "link"], label: "copy link to this page" }]
+      .filter((a) => a.words.some((w) => w.startsWith(typed)));
+  }
+
   function close() {
     query = "";
     results = [];
@@ -71,6 +85,11 @@
   function commit() {
     const row = results[selectedIndex];
     if (!row) return;
+    if (row.action === "copy-link") {
+      close();
+      onCopyLink?.();
+      return;
+    }
     if (row.action) {
       close();
       onManageTrail(row.action);

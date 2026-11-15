@@ -169,6 +169,24 @@ export function mergePinRows(lists) {
 }
 
 /**
+ * Memory's page list with the pages a search or a picked day reached.
+ *
+ * The list is `getThread`'s, capped at the most recent hundred, and the
+ * filters below only narrow it: a page older than those was found by the
+ * search (`search_pages`) or listed for its day (`get_focuses_for_date`)
+ * and still shown nowhere, "nothing matches" (A16 2026-11-14, an account
+ * of 1218 pages). Their own rows, the same shape as the thread's, are
+ * added once each, after the list's, whose row wins.
+ *
+ * @param {any[]} list
+ * @param {...(any[]|null|undefined)} reached
+ * @returns {any[]}
+ */
+export function withReachedPages(list, ...reached) {
+  return mergePinRows([list, ...reached]);
+}
+
+/**
  * The pages the screen shows: trail scope, then date range, then
  * pinned-only, then search.
  *

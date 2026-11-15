@@ -317,16 +317,27 @@ export function cssPx({ value, scale }) {
  * matching half of it is the removal of the fallback that used to manufacture
  * a height there.
  *
+ * THE ACTIVITY'S NUMBER WAS WRONG ON A USER'S PHONE ANYWAY (github issue
+ * #9, 0.8.2 release APK): it reported the IME's full height on a window that
+ * had already been moved out of its way, and the band came out 212. So one
+ * check stays on this side, and it is not the one above: it compares the
+ * window NOW with the window keyboard-down (`keyboardDownHeight`, the
+ * baseline startKeyboardState already keeps). A window that has already lost
+ * at least half the keyboard's height was moved, and its own viewport is the
+ * band. The A16's window keeps its keyboard-down height, so it still
+ * subtracts. With no keyboard-down height known, the number is believed.
+ *
  * Returns vvHeight untouched everywhere else: iOS, desktop, the browser
  * demo and every test pass `native` null and nothing here runs.
  */
-export function visibleBandHeight({ innerHeight, vvHeight, native = null }) {
+export function visibleBandHeight({ innerHeight, vvHeight, native = null, keyboardDownHeight = null }) {
   if (!native || !native.visible) return vvHeight;
   // 0 IS AN ANSWER, not a missing one: it is what an adjustResize device
   // reports with the keyboard up, and its band is the viewport it already has.
   if (!Number.isFinite(native.heightPx) || native.heightPx <= 0) return vvHeight;
   if (!Number.isFinite(innerHeight) || innerHeight <= 0) return vvHeight;
   if (!Number.isFinite(vvHeight)) return vvHeight;
+  if (Number.isFinite(keyboardDownHeight) && keyboardDownHeight - innerHeight >= native.heightPx / 2) return vvHeight;
   return Math.max(0, innerHeight - native.heightPx);
 }
 
@@ -520,7 +531,7 @@ export function startKeyboardState(win = typeof window !== "undefined" ? window 
     // place of the viewport's own answer. `vvHeight` stays raw from here on
     // only in the snapshot, where the readout's job is to show what the
     // webview actually said.
-    const band = visibleBandHeight({ innerHeight: unzoom(win.innerHeight), vvHeight, native });
+    const band = visibleBandHeight({ innerHeight: unzoom(win.innerHeight), vvHeight, native, keyboardDownHeight: baseline || null });
     // AND BACK INTO CSS PX FOR EVERYTHING PUBLISHED. See cssPx: the heights
     // above are in the baseline's scaled units, and every consumer of these
     // variables lays out in CSS px. `innerHeight` is unzoomed on the line

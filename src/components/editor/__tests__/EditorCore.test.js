@@ -39,6 +39,7 @@ vi.mock("../../../lib/render/shared-extensions.js", async () => {
 
 import { savePageContent, createPin, updatePinContent } from "../../../lib/api.js";
 import EditorCore from "../EditorCore.svelte";
+import { reactiveProps } from "./reactive-props.svelte.js";
 
 afterEach(() => { cleanupAll(); vi.useRealTimers(); });
 beforeEach(() => vi.clearAllMocks());
@@ -485,5 +486,29 @@ describe("setBlockTitleAtPinId", () => {
     });
     // The pin lives on another page; the caller's next step is that page.
     expect(instance.setBlockTitleAtPinId("pin-elsewhere", "new")).toBe(false);
+  });
+});
+
+describe("EditorCore — readonly follows its prop", () => {
+  it("takes typing once the page it holds is made writable, and gives it up when made read only again", async () => {
+    // Editable was set only when a page loaded (the page-switch effect), so
+    // an earlier page opened read only stayed read only when "edit earlier
+    // pages" on its note turned the setting on: the note said editing, and
+    // nothing took a caret (A16 rig 2026-11-14, S3.101-laptop).
+    const onEditor = vi.fn();
+    const props = reactiveProps({ pageId: "p1", initialContent: doc(para("a")), onEditor, readonly: true });
+    render(EditorCore, props);
+    await settle();
+    const editor = onEditor.mock.calls.at(-1)?.[0];
+    expect(editor.isEditable).toBe(false);
+    props.readonly = false;
+    await settle();
+    expect(editor.isEditable).toBe(true);
+    props.readonly = true;
+    await settle();
+    expect(editor.isEditable).toBe(false);
+    // Following the prop is not an edit: nothing is saved for it.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(savePageContent).not.toHaveBeenCalled();
   });
 });

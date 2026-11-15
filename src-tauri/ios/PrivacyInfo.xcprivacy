@@ -22,10 +22,12 @@
   - UserDefaults CA92.1: only the app's own defaults (the webview and the
     app framework keep their state there).
 
-  Tracking: none, no tracking domains. Collected: an email address, and only
-  for an account on the hosted sync relay, used to run that account. Writing
-  that syncs is end-to-end encrypted and unreadable to the relay, so it is
-  not collected data. Keep this in step with the App Store privacy label and
+  Tracking: none, no tracking domains. Collected: a user id (the random
+  account id the hosted sync relay assigns), only when sync is turned on,
+  used to run that account. The iPhone app never asks for an email: that is
+  the web account page's, not the app's. Writing that syncs is end-to-end
+  encrypted and unreadable to the relay, so it is not collected data (it is
+  never stored in a form we can read: Apple's definition of collected). Keep this in step with the App Store privacy label and
   https://shizumu.app/privacy.
 
   Missing a reason here shows up as an ITMS-91053 mail from App Store Connect
@@ -42,7 +44,7 @@
 	<array>
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
-			<string>NSPrivacyCollectedDataTypeEmailAddress</string>
+			<string>NSPrivacyCollectedDataTypeUserID</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>
 			<true/>
 			<key>NSPrivacyCollectedDataTypeTracking</key>

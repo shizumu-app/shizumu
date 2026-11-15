@@ -285,7 +285,10 @@ fn apply_attachment_payload(
 /// `encryption_enabled` joined in 0.8.2: the lock is a fact about one
 /// device's file. Sent to a phone whose file was plain, it put the phone
 /// behind a lock screen no passphrase could open (reported 2026-11-06).
-pub const LOCAL_ONLY_SETTINGS: &[&str] = &["sync_revoked", "snapshot_last_seq", "encryption_enabled"];
+/// `global_shortcut` and `ui_scale` joined in 0.8.3: each machine has its
+/// own keys taken and its own screen, so neither follows the account
+/// (claim 32: the body size syncs, the interface size stays the device's).
+pub const LOCAL_ONLY_SETTINGS: &[&str] = &["sync_revoked", "snapshot_last_seq", "encryption_enabled", "global_shortcut", "ui_scale"];
 
 /// Call-site sugar for setting mutations. No-ops for keys in
 /// `LOCAL_ONLY_SETTINGS` — those never leave this device (see its doc
@@ -449,6 +452,28 @@ mod emit_tests {
             .query_row("SELECT COUNT(*) FROM op_log", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    /// Claim 32 (0.8.3): the interface size and the global shortcut are the
+    /// device's own. The body size is not, and still syncs.
+    #[test]
+    fn emit_setting_keeps_interface_size_and_shortcut_on_the_device() {
+        let db = test_db();
+        let conn = db.lock().unwrap();
+        let engine: OpLog = std::sync::Arc::new(OpLogEngine::load(&conn).unwrap());
+
+        emit_setting(&engine, &conn, "ui_scale", Some("1.125"));
+        emit_setting(&engine, &conn, "global_shortcut", Some("ctrl+alt+j"));
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM op_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "ui_scale and global_shortcut must stay on this device");
+
+        emit_setting(&engine, &conn, "canvas_font_size", Some("18"));
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM op_log", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "the body size syncs");
     }
 
     /// A normal setting key is unaffected by the local-only skip list —

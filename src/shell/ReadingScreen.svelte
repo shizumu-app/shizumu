@@ -140,6 +140,7 @@
     loading?: boolean,
     todayStr?: string,
     todayPageId?: string | null,
+    allowEarlierEdits?: boolean,
     yesterdayStr?: string,
     onBack?: (() => void) | null,
     onRow?: ((id: string) => void) | null,
@@ -153,6 +154,9 @@
     // The id of the page the backend handed out as today (ShellApp's
     // todayPageId); page-writable.js treats it as writable by identity.
     todayPageId = null,
+    // The writer's edit earlier pages setting (story S3): on, an earlier
+    // page offers continue.
+    allowEarlierEdits = false,
     yesterdayStr = undefined,
     onBack = null,
     onRow = null,
@@ -168,7 +172,7 @@
     readingHeader({ page, todayDateStr: today, yesterdayDateStr: yesterday }),
   );
 
-  const rows = $derived(readingRows({ page, trailMode, todayDateStr: today, todayPageId }));
+  const rows = $derived(readingRows({ page, trailMode, todayDateStr: today, todayPageId, allowEarlierEdits }));
   const notes = $derived(rows.filter((r) => r.note));
   const actions = $derived(rows.filter((r) => !r.note));
 

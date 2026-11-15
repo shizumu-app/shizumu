@@ -39,7 +39,9 @@
   import { parseBlockFromHtml } from "../../lib/block-clipboard.js";
   import { buildEditingExtensions } from "../../lib/render/shared-extensions.js";
   import { saveFailed, saveSucceeded, retryDelayMs, isGonePageError } from "../../lib/save-health.js";
-  import { savePageContent, saveTrailContent, createPin, getPins, attachmentAddBytes, updatePinContent } from "../../lib/api.js";
+  import { savePageContent, saveTrailContent, createPin, getPins, attachmentAddBytes, attachmentAdd, updatePinContent } from "../../lib/api.js";
+  import { droppedFilesPlan, droppedPaths, droppedUriText, attachmentNode, isFileDrag, READONLY_DROP_NOTE } from "../../lib/editor/dropped-files.js";
+  import { adoptsNativeSelection } from "../../lib/editor/native-selection.js";
   import { serialWrites } from "../../lib/editor/write-order.js";
   import { looksLikeMarkdown, parseAndInsert, selectionPlainText, serializeSelection } from "../../lib/markdown-clipboard.js";
   import { hydrateDoc, encodeState, bytesFromTauri, docFromTipTapJson } from "../../lib/yjs/page-doc.js";
@@ -234,6 +236,7 @@
 
   onMount(async () => {
     if (typeof document !== "undefined") document.addEventListener("visibilitychange", handleHide);
+    if (typeof document !== "undefined") document.addEventListener("drop", handleStrayDrop);
     if (typeof window !== "undefined") window.addEventListener("pagehide", handleHide);
     // This used to guard bubbleMenuEl (now chrome-owned, so that reason is
     // gone). The only bind:this left in this component is editorEl itself,
@@ -509,18 +512,55 @@
           return false;
         },
 
-        handleDrop(_view, event) {
-          const files = event.dataTransfer?.files;
-          if (!files) return false;
-          const imageFile = Array.from(files).find(isInsertableImage);
-          if (imageFile) {
+        // Every dropped file becomes a block where it lands (0.8.3, story
+        // desktop-file-drop): an image as an image, anything else as a file
+        // block, several in order. Until then only an image was taken and a
+        // dropped PDF did nothing (insight J7). droppedFilesPlan decides.
+        handleDrop(view, event) {
+          const plan = droppedFilesPlan(event.dataTransfer?.files, { readonly });
+          if (!plan) {
+            // A file manager's drag on the laptop: WebKitGTK gives its
+            // file:// links and no File (dropped-files.js droppedPaths).
+            const paths = droppedPaths(droppedUriText(event.dataTransfer));
+            if (!paths.length) return false;
             event.preventDefault();
-            insertImageFile(imageFile);
+            const at = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null;
+            insertDroppedPaths(paths, at);
             return true;
           }
-          return false;
+          event.preventDefault();
+          if (plan.refuse) { onNotice(plan.refuse); return true; }
+          const at = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null;
+          insertDroppedFiles(plan.items, at);
+          return true;
         },
         handleDOMEvents: {
+          // A read-only page never reaches handleDrop (ProseMirror skips its
+          // edit handlers when the view is not editable), so the refusal is
+          // said here, where a drop still arrives.
+          drop(_view, event) {
+            if (!readonly) return false;
+            const plan = droppedFilesPlan(event.dataTransfer?.files, { readonly: true })
+              ?? (droppedPaths(droppedUriText(event.dataTransfer)).length ? { refuse: READONLY_DROP_NOTE } : null);
+            if (!plan) return false;
+            event.preventDefault();
+            onNotice(plan.refuse);
+            return true;
+          },
+          // A long press on an unfocused editor: the platform's word
+          // selection, taken in before ProseMirror's own focus handler
+          // writes its old caret over it (native-selection.js says why).
+          focus(view) {
+            const sel = window.getSelection?.();
+            const inside = !!sel && sel.rangeCount > 0 && view.dom.contains(sel.anchorNode) && view.dom.contains(sel.focusNode);
+            if (!adoptsNativeSelection({ editable: view.editable, collapsed: !sel || sel.isCollapsed, inside })) return false;
+            try {
+              const anchor = view.posAtDOM(sel.anchorNode, sel.anchorOffset);
+              const head = view.posAtDOM(sel.focusNode, sel.focusOffset);
+              view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor, head)));
+            } catch { /* a node ProseMirror cannot place: leave it to its own handler */ }
+            return false;
+          },
           copy(view, event) {
             return writeMarkdownToClipboard(view, event, /* clear */ false);
           },
@@ -560,6 +600,16 @@
       prevLineageId = lineageId;
       loadPinCache();
     }
+  });
+
+  // Readonly follows its prop on the page already open, not only when a page
+  // loads: "edit earlier pages" on an earlier page's note makes that same
+  // page writable where it is (claim 101), and before this the note said
+  // editing while nothing took a caret (A16 rig 2026-11-14, S3.101). No
+  // update is emitted, so following the prop saves nothing.
+  $effect(() => {
+    const writable = !readonly;
+    if (editor && !editor.isDestroyed && editor.isEditable !== writable) editor.setEditable(writable, false);
   });
 
   // Watch for page changes — reload content when pageId changes
@@ -636,6 +686,7 @@
 
   onDestroy(() => {
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", handleHide);
+    if (typeof document !== "undefined") document.removeEventListener("drop", handleStrayDrop);
     if (typeof window !== "undefined") window.removeEventListener("pagehide", handleHide);
     if (editor && !editor.isDestroyed) {
       onEditor(null);
@@ -726,6 +777,79 @@
     "recipeBlock", "decisionBlock", "qaBlock", "chart", "dayMarker", "localImage",
     "codeBlock", "attachment", "horizontalRule", "listItem",
   ]);
+
+  /** Store each dropped file and put its block in, in order, from the drop
+   *  point (or the caret). One failure is said and the rest still land. */
+  async function insertDroppedFiles(items, at) {
+    if (!editor) return;
+    let pos = at;
+    for (const item of items) {
+      try {
+        const buf = await item.file.arrayBuffer();
+        const att = await attachmentAddBytes(new Uint8Array(buf), item.filename, item.file.type || null);
+        if (!editor || editor.isDestroyed) return;
+        const where = pos ?? editor.state.selection.from;
+        editor.chain().focus().insertContentAt(where, attachmentNode(att, item.kind)).run();
+        pos = editor.state.selection.to;
+      } catch (err) {
+        console.error("Failed to attach a dropped file:", err);
+        onNotice(`couldn't attach ${item.filename}: ${err?.message || err}`);
+      }
+    }
+  }
+
+  /** A file dropped beside the text (a margin, below the last line): the
+   *  page still takes it, at its end, instead of the webview opening it in
+   *  the window (owner, 2026-11-15). A drop the editor took is already
+   *  prevented, and so is one an editor mounted earlier took. */
+  function handleStrayDrop(event) {
+    if (event.defaultPrevented || !editor || editor.isDestroyed) return;
+    if (!isFileDrag(event.dataTransfer?.types)) return;
+    const plan = droppedFilesPlan(event.dataTransfer?.files, { readonly });
+    const paths = plan ? [] : droppedPaths(droppedUriText(event.dataTransfer));
+    if (!plan && !paths.length) return;
+    event.preventDefault();
+    if (readonly || plan?.refuse) { onNotice(plan?.refuse ?? READONLY_DROP_NOTE); return; }
+    const end = editor.state.doc.content.size;
+    if (plan) insertDroppedFiles(plan.items, end);
+    else insertDroppedPaths(paths, end);
+  }
+
+  /** Files dropped by path (a file manager's drag on the laptop), each stored
+   *  and put where the drop landed, in the order they came. */
+  async function insertDroppedPaths(paths, at) {
+    if (!editor) return;
+    let pos = at;
+    for (const path of paths) {
+      try {
+        const att = await attachmentAdd(path);
+        if (!editor || editor.isDestroyed) return;
+        const kind = isInsertableImage({ name: att.filename, type: att.mime_type }) ? "image" : "file";
+        const where = pos ?? editor.state.selection.from;
+        editor.chain().focus().insertContentAt(where, attachmentNode(att, kind)).run();
+        pos = editor.state.selection.to;
+      } catch (err) {
+        console.error("Failed to attach a dropped file:", path, err);
+        onNotice(`couldn't attach that file: ${err?.message || err}`);
+      }
+    }
+  }
+
+  /** A file handed to the app by path (a file manager's "open with", the
+   *  command line): stored and put at the end of the page. */
+  export async function attachFromPath(path) {
+    if (!editor || readonly) { onNotice(READONLY_DROP_NOTE); return false; }
+    try {
+      const att = await attachmentAdd(path);
+      const kind = isInsertableImage({ name: att.filename, type: att.mime_type }) ? "image" : "file";
+      editor.chain().insertContentAt(editor.state.doc.content.size, attachmentNode(att, kind)).run();
+      return true;
+    } catch (err) {
+      console.error("Failed to attach a file by path:", err);
+      onNotice(`couldn't attach that file: ${err?.message || err}`);
+      return false;
+    }
+  }
 
   export async function insertImageFile(file) {
     if (!editor) return;

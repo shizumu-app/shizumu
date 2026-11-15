@@ -39,6 +39,12 @@
 name: macos
 
 on:
+  # The public mirror's v* tag, which strip-and-push makes from the GitLab
+  # tag (0.8.3). A tag run builds both architectures, uploads, and waits for
+  # the release's android bundle first, as the dispatch defaults do.
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
@@ -90,8 +96,10 @@ jobs:
   # wrong kind of certificate or does not open with its password, an API key
   # that is not a private key.
   preflight:
-    # The private snapshot repo only (ios.yml says why).
-    if: github.repository == 'shizumu-app/shizumu-mobile-shell'
+    # The private snapshot repo, and the public mirror (ios.yml says why).
+    if: >-
+      github.repository == 'shizumu-app/shizumu-mobile-shell' ||
+      github.repository == 'shizumu-app/shizumu'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -111,7 +119,7 @@ jobs:
           HAS_GL_PROJECT: ${{ secrets.GITLAB_PROJECT_ID != '' }}
           HAS_GL_USER: ${{ secrets.GITLAB_DEPLOY_TOKEN_USER != '' }}
           HAS_GL_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN != '' }}
-          UPLOAD: ${{ inputs.upload }}
+          UPLOAD: ${{ github.event_name == 'push' || inputs.upload }}
         run: |
           set -euo pipefail
           missing=""
@@ -215,7 +223,7 @@ jobs:
       - name: Choose the architectures
         id: matrix
         env:
-          ARCH: ${{ inputs.arch }}
+          ARCH: ${{ inputs.arch || 'both' }}
         run: |
           set -euo pipefail
           # Each architecture builds natively on its own runner, so the smoke
@@ -482,13 +490,13 @@ jobs:
           retention-days: 14
 
       - name: Upload the DMG to the GitLab package registry
-        if: inputs.upload
+        if: github.event_name == 'push' || inputs.upload
         env:
           GL_API: ${{ vars.GITLAB_API_URL || 'https://gitlab.com/api/v4' }}
           GL_PROJECT: ${{ secrets.GITLAB_PROJECT_ID }}
           GL_USER: ${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}
           GL_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
-          REQUIRE_RELEASE: ${{ inputs.require_release }}
+          REQUIRE_RELEASE: ${{ github.event_name == 'push' || inputs.require_release }}
         run: |
           set -euo pipefail
           PKG="$GL_API/projects/$GL_PROJECT/packages/generic/shizumu/$VERSION"
@@ -537,3 +545,32 @@ jobs:
       - name: Remove the API key
         if: always()
         run: rm -rf "$RUNNER_TEMP/private_keys"
+
+  # ── Tell the site ──────────────────────────────────────────────────────────
+  # The tag pipeline's pages job ran before these DMGs existed, so the
+  # download page does not list them yet. A trigger pipeline on main only
+  # rebuilds the site (.gitlab-ci.yml says which jobs), and it lists every
+  # installer the registry holds for the newest version.
+  site:
+    needs: build
+    if: github.event_name == 'push' || inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger the site rebuild on GitLab
+        env:
+          GL_API: ${{ vars.GITLAB_API_URL || 'https://gitlab.com/api/v4' }}
+          GL_PROJECT: ${{ secrets.GITLAB_PROJECT_ID }}
+          TRIGGER: ${{ secrets.GITLAB_PAGES_TRIGGER }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TRIGGER" ]; then
+            echo "::warning::GITLAB_PAGES_TRIGGER is not set; the site lists the DMGs at the next main push"
+            exit 0
+          fi
+          # The token goes as a form field, never in the URL, so it is not in
+          # any log line GitLab or curl prints.
+          curl --silent --show-error --fail-with-body -o /dev/null \
+            -F "token=$TRIGGER" -F "ref=main" \
+            "$GL_API/projects/$GL_PROJECT/trigger/pipeline"
+          echo "site rebuild triggered on main"

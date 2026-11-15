@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { pageReadonly, readonlyNote } from "../page-writable.js";
+import { pageReadonly, readonlyNote, earlierPageMark } from "../page-writable.js";
 
 // Both reference dates are injected everywhere below, for page-model.js's
 // reason: a gate that reads the clock internally produces a suite whose
@@ -155,7 +155,7 @@ describe("readonlyNote", () => {
 
   it("names the day when the page is from an earlier one", () => {
     expect(readonlyNote({ page: { date: YESTERDAY }, todayDateStr: TODAY }))
-      .toBe("this is an earlier day. write on today's page.");
+      .toBe("an earlier day — read only.");
   });
 
   it("says a closed page is done, whatever day it is from", () => {
@@ -199,5 +199,68 @@ describe("readonlyNote", () => {
       const args = { ...shape, todayDateStr: TODAY };
       expect(readonlyNote(args) !== null).toBe(pageReadonly(args));
     }
+  });
+});
+
+// ── edit earlier pages (0.8.3, story S3, claims 100-107) ─────────────
+describe("edit earlier pages", () => {
+  const EARLIER = "2026-08-20";
+
+  it("an earlier page takes writing once the writer allows it", () => {
+    expect(pageReadonly({ page: { date: EARLIER }, todayDateStr: TODAY, allowEarlierEdits: true })).toBe(false);
+  });
+
+  it("is off unless asked: the setting's default is off", () => {
+    expect(pageReadonly({ page: { date: EARLIER }, todayDateStr: TODAY })).toBe(true);
+  });
+
+  it("never opens a closed page: done outranks the setting", () => {
+    expect(pageReadonly({ page: { date: EARLIER, is_open: false }, todayDateStr: TODAY, allowEarlierEdits: true })).toBe(true);
+  });
+
+  it("the note agrees with the rule with the setting on too", () => {
+    expect(readonlyNote({ page: { date: EARLIER }, todayDateStr: TODAY, allowEarlierEdits: true })).toBeNull();
+  });
+});
+
+describe("earlierPageMark: what the canvas says an earlier page allows", () => {
+  const EARLIER = "2026-08-20";
+
+  it("off: read only, with the two ways on", () => {
+    expect(earlierPageMark({ page: { date: EARLIER }, todayDateStr: TODAY })).toEqual({
+      kind: "readonly",
+      text: "an earlier day — read only.",
+      choices: [{ id: "today", label: "write today" }, { id: "allow", label: "edit earlier pages" }],
+    });
+  });
+
+  it("on: says which day is being edited, with a way back to today", () => {
+    expect(earlierPageMark({ page: { date: EARLIER }, todayDateStr: TODAY, allowEarlierEdits: true })).toEqual({
+      kind: "editing",
+      text: "editing 20 aug",
+      choices: [{ id: "today", label: "today" }],
+    });
+  });
+
+  it("a closed page is done, and only today is offered", () => {
+    expect(earlierPageMark({ page: { date: EARLIER, is_open: false }, todayDateStr: TODAY, allowEarlierEdits: true })).toEqual({
+      kind: "done",
+      text: "this page is done. write on today's page.",
+      choices: [{ id: "today", label: "write today" }],
+    });
+  });
+
+  it("marks nothing on today's page, a continuous trail, or no page", () => {
+    // Null is the ordinary page: nearly every page, nearly always, needs
+    // no line explaining that it takes writing.
+    expect(earlierPageMark({ page: { date: TODAY }, todayDateStr: TODAY, allowEarlierEdits: true })).toBeNull();
+    expect(earlierPageMark({ page: { date: EARLIER }, trailMode: "continuous", todayDateStr: TODAY, allowEarlierEdits: true })).toBeNull();
+    expect(earlierPageMark({ page: null, todayDateStr: TODAY })).toBeNull();
+  });
+
+  it("marks nothing on the page the backend handed out as today when the WebView's clock is behind", () => {
+    // The two-clocks case (see pageReadonly's suite above): the backend's
+    // today is TODAY, the WebView still says YESTERDAY.
+    expect(earlierPageMark({ page: { id: "t", date: TODAY }, todayDateStr: YESTERDAY, todayPageId: "t" })).toBeNull();
   });
 });

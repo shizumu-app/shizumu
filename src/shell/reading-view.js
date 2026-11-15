@@ -135,11 +135,14 @@ export function readingHeader({ page = null, todayDateStr, yesterdayDateStr } = 
  * @param {string|null} [input.todayPageId]
  * @returns {{id: string, label: string, note?: boolean}[]}
  */
-export function readingRows({ page = null, trailMode = null, todayDateStr, todayPageId = null } = {}) {
+export function readingRows({ page = null, trailMode = null, todayDateStr, todayPageId = null, allowEarlierEdits = false } = {}) {
   if (!page) return [];
   const readonly = pageReadonly({
     page,
     trailMode,
+    // 0.8.3 (story S3, claim 105): with edit earlier pages on, an earlier
+    // page offers `continue`, and continue edits it in place.
+    allowEarlierEdits,
     // The page the backend handed out as today (page-writable.js): judged
     // by identity, so a WebView clock behind the backend's cannot turn
     // today's page into "write today".

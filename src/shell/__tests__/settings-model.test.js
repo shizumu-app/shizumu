@@ -39,7 +39,7 @@ describe("settingsGroups", () => {
     // importance — one set of settings, one organisation. The groups only
     // cut that sequence; they do not reorder it, so `sync` still sits
     // between `font` and `labs`.
-    expect(ids(settingsGroups())).toEqual([["tone", "font"], ["data"], ["lock"], ["sync"], ["labs", "about"]]);
+    expect(ids(settingsGroups())).toEqual([["tone", "font", "size", "writing"], ["data"], ["lock"], ["sync"], ["labs", "about"]]);
     expect(allRows(settingsGroups()).map((row) => row.id)).toEqual(settingsRootIds());
   });
 
@@ -51,7 +51,7 @@ describe("settingsGroups", () => {
     // table, so it would agree with either mistake rather than catch it.
     const seen = allRows(settingsGroups()).map((row) => row.id);
     expect(new Set(seen).size).toBe(seen.length);
-    expect(seen.slice().sort()).toEqual(["about", "data", "font", "labs", "lock", "sync", "tone"]);
+    expect(seen.slice().sort()).toEqual(["about", "data", "font", "labs", "lock", "size", "sync", "tone", "writing"]);
     for (const group of settingsGroups()) {
       expect(group.rows.length, `"${group.eyebrow}" names an empty group`).toBeGreaterThan(0);
     }
@@ -167,7 +167,7 @@ describe("settingsSection", () => {
     // contract is "everything here has rows behind it", so the row that
     // does not must be missing from it — and it must still be a root row,
     // or the filter would be hiding a row rather than classifying one.
-    expect(settingsSectionIds()).toEqual(["tone", "font", "data", "labs", "about"]);
+    expect(settingsSectionIds()).toEqual(["tone", "font", "size", "writing", "data", "labs", "about"]);
     expect(settingsRootIds()).toContain("sync");
     // The account's lock opens a screen of its own (LockSettingsScreen),
     // like sync: it needs passphrase fields a section row cannot hold.
@@ -345,5 +345,26 @@ describe("the lock row", () => {
     expect(row(true).value).toBe("on");
     expect(row(false).value).toBe("off");
     expect(row(true).label).toBe("lock");
+  });
+});
+
+describe("the writing section (0.8.3, story S3)", () => {
+  it("offers edit earlier pages, off unless the setting says on, with what it changes", () => {
+    const off = settingsSection("writing");
+    expect(off.rows[0]).toEqual({ id: "earlier", kind: "toggle", label: "edit earlier pages", checked: false });
+    expect(off.rows[1].kind).toBe("note");
+    expect(settingsSection("writing", { earlierEdits: true }).rows[0].checked).toBe(true);
+  });
+});
+
+describe("the body size on the phone (claim 32)", () => {
+  it("offers four sizes, the stored one chosen, a slider's value shown by its nearest step", () => {
+    expect(settingsSection("size", { size: "18" }).rows.map((r) => [r.label, r.chosen])).toEqual([
+      ["small", false], ["medium", false], ["large", true], ["larger", false],
+    ]);
+    // The laptop's slider can store any px: the phone shows the nearest
+    // step, and a value halfway between two shows the smaller.
+    expect(settingsSection("size", { size: "21" }).rows.find((r) => r.chosen).label).toBe("larger");
+    expect(settingsSection("size", { size: "17" }).rows.find((r) => r.chosen).label).toBe("medium");
   });
 });

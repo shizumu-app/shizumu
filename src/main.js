@@ -3,6 +3,18 @@ import App from "./App.svelte";
 import { bootstrapVR } from "./lib/vr/bootstrap.js";
 import { bootstrapDemo } from "./lib/demo/bootstrap.js";
 import { installFocusTrace } from "./lib/focus-field.js";
+import { isFileDrag } from "./lib/editor/dropped-files.js";
+
+// A file dropped anywhere the page did not take it (a margin, the header)
+// must not reach the webview, which opens the file in the window in place
+// of shizumu (dropped-files.js isFileDrag). The page's editor takes drops
+// first, on the document; this is the last word, on the window.
+window.addEventListener("dragover", (e) => {
+  if (isFileDrag(e.dataTransfer?.types)) e.preventDefault();
+});
+window.addEventListener("drop", (e) => {
+  if (isFileDrag(e.dataTransfer?.types)) e.preventDefault();
+});
 
 // Dev-only: logs every focusin/focusout with target + call-site stack so the
 // mobile "keyboard flashes and disappears" blur thief is identifiable

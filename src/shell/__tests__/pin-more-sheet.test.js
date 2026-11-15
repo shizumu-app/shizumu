@@ -7,13 +7,14 @@ const LINEAGES = [
 ];
 
 describe("pinMoreSheet", () => {
-  it("offers carry forward, the moves and unpin, in the desktop's words and order", () => {
+  it("offers carry forward, the moves, close and unpin, in the desktop's words and order", () => {
     const sheet = pinMoreSheet({ id: "p", lineage_id: "L1", auto_insert: false }, { lineages: LINEAGES, title: "the plan" });
     expect(sheet.note).toBeNull();
     expect(sheet.rows.map((r) => r.label)).toEqual([
       "carry forward to new pages",
       "move up to shizumu",
       "move to everywhere",
+      "close",
       "unpin…",
     ]);
     expect(sheet.rows.find((r) => r.label === "move up to shizumu").target).toBe("PARENT");

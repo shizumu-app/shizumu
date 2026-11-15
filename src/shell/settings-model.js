@@ -120,6 +120,24 @@ export const FONTS = Object.freeze([
   Object.freeze({ id: "system-serif", label: "system" }),
 ]);
 
+/** The body sizes, ids as `canvas_font_size` stores them (px). The phone's
+ *  four steps of the laptop's slider (10-22, App.svelte applyFontSize):
+ *  claim 32, the body size set on the phone, which the laptop takes. */
+export const SIZES = Object.freeze([
+  Object.freeze({ id: "14", label: "small" }),
+  Object.freeze({ id: "16", label: "medium" }),
+  Object.freeze({ id: "18", label: "large" }),
+  Object.freeze({ id: "20", label: "larger" }),
+]);
+
+/** The size step nearest a stored px value, so a size set by the laptop's
+ *  slider (say 17) still shows a chosen row. */
+export function nearestSize(px) {
+  const n = parseInt(px, 10);
+  if (!Number.isFinite(n)) return "16";
+  return SIZES.reduce((best, s) => (Math.abs(Number(s.id) - n) < Math.abs(Number(best.id) - n) ? s : best)).id;
+}
+
 /** What the chosen row of an option set says in its value column. A word
  *  rather than a tick, for the trail scope sheet's reason. Exported so a test
  *  asserts against the string the screen renders rather than a second
@@ -134,6 +152,10 @@ export const CHOSEN = "in use";
  *  that work" but "why does the app look the same". So it says WHEN, in
  *  the same breath as what: the flag is read once at boot, so the next
  *  open is when the layout changes. */
+/** Under the edit earlier pages switch (story S3): what it changes, and
+ *  what it leaves alone. Exported for the desktop's row to say the same. */
+export const EARLIER_EDITS_NOTE = "earlier days open ready to write. new pages are still made on today.";
+
 /** The export row's second line: what the zip holds. */
 export const EXPORT_DETAIL = "every page as markdown files, in one zip";
 
@@ -182,7 +204,11 @@ export const SHELL_OFF_NOTE =
  *  phone's idea of importance — one set of settings, one organisation.
  *  The groups follow that order too; only the names are new. */
 const ROOT_GROUPS = Object.freeze([
-  Object.freeze({ eyebrow: "page", ids: Object.freeze(["tone", "font"]) }),
+  // writing (0.8.3): the section the header above calls absent, back with
+  // a row the shell honours — edit earlier pages (story S3), read by
+  // pageReadonly through ShellApp. restore_last_page stays out for the
+  // reason given there.
+  Object.freeze({ eyebrow: "page", ids: Object.freeze(["tone", "font", "size", "writing"]) }),
   // data sits after page and before sync: the desktop's order (appearance,
   // writing, data, encryption, sync, …). One row, one section behind it.
   Object.freeze({ eyebrow: "data", ids: Object.freeze(["data"]) }),
@@ -228,6 +254,14 @@ const SECTIONS = Object.freeze({
     label: "font",
     blurb: "typeface for body text.",
   }),
+  size: Object.freeze({
+    label: "size",
+    blurb: "how large your writing is. it follows you to your other devices.",
+  }),
+  writing: Object.freeze({
+    label: "writing",
+    blurb: "how a page takes your writing.",
+  }),
   data: Object.freeze({
     label: "data",
     blurb: "your writing, as files you keep.",
@@ -272,7 +306,7 @@ function optionLabel(options, value) {
  *   before one has been read
  * @returns {Array<{eyebrow: string, rows: Array<{id: string, label: string, value: string, screen: string}>}>}
  */
-export function settingsGroups({ tone = "", font = "", sync = null, lock = false } = {}) {
+export function settingsGroups({ tone = "", font = "", size = "16", sync = null, lock = false } = {}) {
   // The value column carries what the setting is SET TO, so the root
   // answers the common question without a push. Three rows have one:
   // the two option sets, and sync, whose one-word state is the question
@@ -283,6 +317,7 @@ export function settingsGroups({ tone = "", font = "", sync = null, lock = false
   const values = {
     tone: optionLabel(TONES, tone),
     font: optionLabel(FONTS, font),
+    size: optionLabel(SIZES, nearestSize(size)),
     sync: syncStateLabel(sync),
     // Whether this device's file is locked, the question the row answers.
     lock: lock ? "on" : "off",
@@ -322,7 +357,7 @@ export function settingsSection(
   id,
   {
     tone = "", font = "", yjsEnabled = false, shellEnabled = true, offerShellSwitch = true, version = "",
-    exportZip = false, exportStatus = null,
+    exportZip = false, exportStatus = null, earlierEdits = false, size = "16",
   } = {},
 ) {
   const section = SECTIONS[id];
@@ -331,7 +366,7 @@ export function settingsSection(
     id,
     title: section.label,
     blurb: section.blurb,
-    rows: sectionRows(id, { tone, font, yjsEnabled, shellEnabled, offerShellSwitch, version, exportZip, exportStatus }),
+    rows: sectionRows(id, { tone, font, yjsEnabled, shellEnabled, offerShellSwitch, version, exportZip, exportStatus, earlierEdits, size }),
   };
 }
 
@@ -361,8 +396,17 @@ function dataRows({ exportZip, exportStatus }) {
   ];
 }
 
-function sectionRows(id, { tone, font, yjsEnabled, shellEnabled, offerShellSwitch, version, exportZip, exportStatus }) {
+function sectionRows(id, { tone, font, yjsEnabled, shellEnabled, offerShellSwitch, version, exportZip, exportStatus, earlierEdits, size }) {
   if (id === "tone") return choiceRows(TONES, tone);
+  if (id === "size") return choiceRows(SIZES, nearestSize(size));
+  if (id === "writing") {
+    return [
+      // Story S3: off by default, synced (a setting not in
+      // LOCAL_ONLY_SETTINGS), the same key the laptop's toggle writes.
+      { id: "earlier", kind: "toggle", label: "edit earlier pages", checked: earlierEdits },
+      { id: "earlier-note", kind: "note", text: EARLIER_EDITS_NOTE },
+    ];
+  }
   if (id === "font") return choiceRows(FONTS, font);
   if (id === "data") return dataRows({ exportZip, exportStatus });
   if (id === "labs") {

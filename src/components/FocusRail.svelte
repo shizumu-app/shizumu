@@ -92,11 +92,12 @@
   }));
   let todayStr = $derived(getLocalDateStr());
 
-  // "+" is available on today's rail regardless of trail mode. Discrete parity:
-  // a continuous canonical dated today still gets "+" to append a sibling
-  // untrailed focus at the end. Past-dated continuous canonicals have
-  // isToday=false so "+" stays hidden.
-  let canAddFocus = $derived(isToday);
+  // "+" is on every day's rail, whatever the trail mode: onNew
+  // (Page.svelte handleRailNew) makes today's next page from any day, as
+  // the phone's header + does (0.8.3, story S3 claim 107). It used to be
+  // today's only, so an earlier page on a wide window had no way to start a
+  // page. isToday stays a prop for the rail's other callers.
+  let canAddFocus = $derived(true);
 
   function handleDelete(e, focusId) {
     e.stopPropagation();

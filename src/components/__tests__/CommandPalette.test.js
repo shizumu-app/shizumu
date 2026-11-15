@@ -65,4 +65,18 @@ describe("CommandPalette", () => {
     await settle();
     expect(labels(second.target).some((l) => l.includes("trail “"))).toBe(false);
   });
+
+  it("copies a link to the page on screen by typing 'copy' (claim 130)", async () => {
+    const onCopyLink = vi.fn();
+    const { target } = render(CommandPalette, { open: true, onCopyLink });
+    await settle();
+    // Not on an empty query: mod+K, Enter still opens a page.
+    expect(labels(target)).not.toContain("copy link to this page");
+    type(target, "copy");
+    await settle();
+    expect(labels(target)[0]).toBe("copy link to this page");
+    target.querySelector(".palette-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(onCopyLink).toHaveBeenCalledOnce();
+  });
 });

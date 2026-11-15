@@ -1,4 +1,6 @@
 <script>
+  import { linkFor } from "../lib/desktop-actions.js";
+  import { writeClipboard } from "../lib/clipboard-write.js";
   import { holdsPin } from "../lib/pin-node.js";
   import { fade } from "../lib/motion.js";
   import { untrack, onDestroy } from "svelte";
@@ -7,7 +9,7 @@
   import { pinTitleAuthority } from "../lib/pin-title-authority.js";
   import {
     getPins, updatePinContent, updatePinScope, deletePin,
-    getLineages, updatePinAutoInsert, reorderPins,
+    getLineages, updatePinAutoInsert, updatePinStatus, reorderPins,
     loadPageContentForModal, savePageContentWithPinRefresh,
     getBacklinksForPin, getPinForReference,
     attachmentList,
@@ -466,6 +468,18 @@
     patchPin(pinId, { content: nextContent, title: nextTitle });
   }
 
+  // Claim 25: close or reopen, from the row's ⋯ (pinStatusAction decides
+  // which). The panel's own optimistic order, as toggleAutoInsert; a
+  // failed write puts the row back.
+  async function setPinStatus(obj, status) {
+    const was = obj.status;
+    patchPin(obj.id, { status });
+    try { await updatePinStatus(obj.id, status); } catch (err) {
+      console.error("pin status:", err);
+      patchPin(obj.id, { status: was });
+    }
+  }
+
   async function toggleAutoInsert(obj) {
     const next = !obj.auto_insert;
     patchPin(obj.id, { auto_insert: next });
@@ -918,6 +932,8 @@
               onInject={() => injectPinNow(eff)}
               onDelete={() => removePin(obj)}
               onMove={(target) => movePin(obj, target)}
+              onStatus={(status) => setPinStatus(obj, status)}
+              onCopyLink={() => writeClipboard({ text: linkFor("pin", obj.id) }).catch((err) => console.error("copy link:", err))}
               onDragStart={(e) => onRowDragStart(e, obj)}
               onDragOver={(e) => onRowDragOver(e, obj)}
               onDragLeave={onRowDragLeave}

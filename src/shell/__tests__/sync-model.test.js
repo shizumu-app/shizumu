@@ -6,6 +6,9 @@ import {
   DISCONNECT_STAY,
   disconnectRowShows,
   disconnectSheet,
+  DELETE_ACCOUNT,
+  deleteAccountRowShows,
+  deleteAccountSheet,
   PAIR_FAILED,
   SCAN_A_CODE,
   SET_UP_SYNC,
@@ -407,5 +410,45 @@ describe("pairDone", () => {
   it("spells the group and the action once", () => {
     expect(PAIR_ADDED).toBe("added");
     expect(PAIR_DONE).toBe("done");
+  });
+});
+
+describe("delete account (App Store 5.1.1(v))", () => {
+  const HOSTED = { configured: true, enabled: true, relay_url: "https://relay.shizumu.app" };
+
+  it("offers it on an account on the hosted relay, trailing slash or not", () => {
+    expect(deleteAccountRowShows(HOSTED)).toBe(true);
+    expect(deleteAccountRowShows({ ...HOSTED, relay_url: "https://relay.shizumu.app/" })).toBe(true);
+    expect(deleteAccountRowShows({ ...HOSTED, enabled: false })).toBe(true);
+  });
+
+  it("withholds it where this phone cannot delete an account", () => {
+    // Not "nothing happens": off an account there is nothing to delete; a
+    // revoked phone is no longer on the account, so its signature is refused;
+    // and a self-hosted relay belongs to whoever runs it (the relay answers
+    // endpoint_disabled), so the row would be a control that fails.
+    expect(deleteAccountRowShows(null)).toBe(false);
+    expect(deleteAccountRowShows({ configured: false, relay_url: HOSTED.relay_url })).toBe(false);
+    expect(deleteAccountRowShows({ ...HOSTED, revoked: true })).toBe(false);
+    expect(deleteAccountRowShows({ ...HOSTED, relay_url: "https://sync.example.org" })).toBe(false);
+  });
+
+  it("says what is deleted and what stays, and names the act on its one destructive row", () => {
+    expect(DELETE_ACCOUNT).toBe("delete account");
+    const { note, stay, confirm } = deleteAccountSheet();
+    expect(note).toContain("your writing stays on this phone");
+    expect(note).toContain("every device");
+    expect(note).toContain("cannot be undone");
+    expect(note).toContain("paid plan");
+    expect(stay).toBe("keep the account");
+    expect(confirm).toBe("delete the account");
+    expect(deleteAccountSheet({ failed: true }).note).toContain("nothing was deleted");
+  });
+
+  it("puts its sentences in the copy test", () => {
+    const all = everySyncString();
+    expect(all).toContain(DELETE_ACCOUNT);
+    expect(all).toContain(deleteAccountSheet().note);
+    expect(all).toContain(deleteAccountSheet({ failed: true }).note);
   });
 });

@@ -70,14 +70,11 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 show_main_window(app);
             }
             "new_page" => {
-                show_main_window(app);
-                let app_handle = app.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    if let Some(window) = app_handle.get_webview_window("main") {
-                        let _ = window.eval("window.__shizumu_new_page?.()");
-                    }
-                });
+                // The same queue as `shizumu --new-page` and a shizumu://new
+                // link (desktop.rs): the page takes it when it listens, where
+                // an eval after a fixed 300 ms sleep raced a page still
+                // loading and was lost.
+                crate::desktop::perform(app, vec![crate::cli::Action::NewPage]);
             }
             "quit" => {
                 app.exit(0);

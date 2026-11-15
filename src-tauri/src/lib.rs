@@ -10,6 +10,8 @@ pub mod test_helpers;
 mod dbus;
 pub mod export;
 pub mod gdk_backend;
+pub mod cli;
+pub mod desktop;
 pub mod trail_export;
 #[cfg(target_os = "linux")]
 mod gnome_search;
@@ -26,17 +28,63 @@ pub mod sync;
 mod tray;
 
 use tauri::{image::Image, Emitter, Manager};
+
+/// The desktop's plugins (0.8.3). Single instance first, as its docs ask:
+/// a second launch hands its arguments to this copy (cli.rs) and exits,
+/// so two apps never open one database. On Linux and Windows a clicked
+/// shizumu:// link IS a second launch, so the link arrives here as an
+/// argument; the deep-link plugin's own handler covers macOS, where links
+/// come as Apple events. Window state restores size and position; the
+/// login entry starts the app `--hidden`, into the tray.
 #[cfg(desktop)]
-use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
+        // The window shows shizumu and nothing else: a file dropped where
+        // the page did not take it, or any file:// link, is refused here
+        // instead of opening in place of the app (owner, 2026-11-15, a PDF
+        // dropped beside the text). main.js refuses such drops first.
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("stay-on-app")
+                .on_navigation(|_webview, url| url.scheme() != "file")
+                .build(),
+        )
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            desktop::perform(app, cli::parse_args(argv.get(1..).unwrap_or(&[])));
+        }))
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_window_state::Builder::default().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+}
+
+#[cfg(mobile)]
+fn desktop_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    // This launch's own arguments, read once: a first launch with --hidden
+    // builds its window unseen, and its page actions are queued.
+    let launch = cli::parse_args(&std::env::args().skip(1).collect::<Vec<_>>());
+    // An action this app does not know: said here, in the terminal it was
+    // typed into, before the single-instance plugin hands the arguments to
+    // a running copy (claim 148).
+    #[cfg(desktop)]
+    if let Some(note) = cli::refusal(&launch) {
+        eprintln!("{note}");
+        std::process::exit(2);
+    }
+    let hidden = cli::starts_hidden(&launch);
+    desktop_plugins(tauri::Builder::default())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .setup(|app| {
+        .setup(move |app| {
+            app.manage(desktop::PendingActions::default());
             // Enable logs in both debug and release for v0.2.2 — diagnosing a
             // "works-in-dev-not-in-rpm" keyboard-plugin bug. The release-build
             // logging cost is small; revisit narrowing this once the issue is
@@ -54,36 +102,21 @@ pub fn run() {
                 std::sync::atomic::AtomicBool::new(false),
             ));
 
-            // Register default global shortcut: Super+Shift+W to toggle window.
-            // Desktop-only — iOS and Android don't expose a global-shortcut
-            // surface (the OS owns the keymap), and the plugin isn't
-            // available on those targets either.
+            // The global shortcut's plugin, with no shortcut yet: which keys
+            // (or none) is the writer's setting, read once the database is
+            // open (desktop::register_at_startup, below). Desktop-only — iOS
+            // and Android own their keymaps.
             #[cfg(desktop)]
-            {
-                let shortcut =
-                    Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyW);
-                if let Err(e) = app.handle().plugin(
-                    tauri_plugin_global_shortcut::Builder::new()
-                        .with_shortcut(shortcut)?
-                        .with_handler(move |app, _shortcut, event| {
-                            if event.state
-                                == tauri_plugin_global_shortcut::ShortcutState::Pressed
-                            {
-                                if let Some(window) = app.get_webview_window("main") {
-                                    if window.is_visible().unwrap_or(false) {
-                                        let _ = window.hide();
-                                    } else {
-                                        let _ = window.show();
-                                        let _ = window.unminimize();
-                                        let _ = window.set_focus();
-                                    }
-                                }
-                            }
-                        })
-                        .build(),
-                ) {
-                    log::warn!("failed to register global shortcut: {e}");
-                }
+            if let Err(e) = app.handle().plugin(
+                tauri_plugin_global_shortcut::Builder::new()
+                    .with_handler(move |app, _shortcut, event| {
+                        if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                            desktop::toggle_main_window(app);
+                        }
+                    })
+                    .build(),
+            ) {
+                log::warn!("failed to set up the global shortcut plugin: {e}");
             }
 
             let app_data_dir = app
@@ -331,6 +364,10 @@ pub fn run() {
 
             app.manage(database);
 
+            // The shortcut the writer chose, or the default (off on Hyprland).
+            #[cfg(desktop)]
+            desktop::register_at_startup(app.handle());
+
             // Hydrate close-to-tray from persisted setting.
             #[cfg(desktop)]
             {
@@ -364,7 +401,59 @@ pub fn run() {
             // wide, desktop tree). Every `app.manage` above has run by now, so
             // no command the page sends can arrive before its state.
             if let Some(config) = app.config().app.windows.first().cloned() {
-                tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.build()?;
+                // Built unseen when the login entry started us (--hidden) AND
+                // the writer keeps shizumu in the tray (close to tray): it
+                // waits there, the shortcut ready. With close to tray off, a
+                // login start opens the window (story desktop-start-at-login,
+                // claims 151-152) — a hidden app with no tray to show it from
+                // would be one the writer cannot find.
+                #[cfg(desktop)]
+                let hidden = desktop::login_start_hidden(
+                    hidden,
+                    app.state::<tray::CloseToTray>().0.load(std::sync::atomic::Ordering::Relaxed),
+                );
+                let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+                #[cfg(desktop)]
+                let builder = builder.visible(!hidden);
+                #[cfg(mobile)]
+                let _ = hidden;
+                let window = builder.build()?;
+                // Where the writer left it (window-state saves on exit).
+                #[cfg(desktop)]
+                {
+                    use tauri_plugin_window_state::{StateFlags, WindowExt};
+                    let _ = window.restore_state(StateFlags::all());
+                    if hidden {
+                        let _ = window.hide();
+                    }
+                }
+                #[cfg(mobile)]
+                let _ = window;
+            }
+
+            // macOS hands a clicked link to the running app as an event.
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    let actions = event.urls().iter().map(|u| cli::parse_link(u.as_str())).collect();
+                    desktop::perform(&handle, actions);
+                });
+            }
+
+            // This launch's own page actions (a link, --new-page, --capture,
+            // a file), queued for the page to take once it listens.
+            #[cfg(desktop)]
+            {
+                let first: Vec<cli::Action> = launch
+                    .iter()
+                    .filter(|a| !matches!(a, cli::Action::Show | cli::Action::Hidden | cli::Action::Toggle))
+                    .cloned()
+                    .collect();
+                if !first.is_empty() {
+                    desktop::perform(app.handle(), first);
+                }
             }
 
             // Auto-open devtools so the user can inspect the production webview.
@@ -441,6 +530,11 @@ pub fn run() {
             commands::get_setting,
             commands::set_setting,
             commands::set_close_to_tray,
+            desktop::take_desktop_actions,
+            desktop::get_global_shortcut,
+            desktop::set_global_shortcut,
+            desktop::get_start_at_login,
+            desktop::set_start_at_login,
             commands::delete_all_data,
             commands::get_open_focuses,
             commands::update_line_text,
@@ -539,6 +633,7 @@ pub fn run() {
             commands::sync_redeem_license,
             commands::sync_relay_health,
             commands::sync_reset,
+            commands::sync_delete_account,
             commands::sync_switch_relay,
             commands::pair_existing_start,
             commands::pair_existing_fetch_sas,

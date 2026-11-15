@@ -218,6 +218,7 @@
   import { ROOTS } from "./roots.js";
   import { pageHeaderModel } from "./page-model.js";
   import { pageReadonly } from "./page-writable.js";
+  import { earlierEdits, loadEarlierEdits, setEarlierEdits } from "../lib/earlier-edits-flag.js";
   import { dayRows, daySheetNote, markerRows, DAY_SHEET_NOTE, pageSheetRows as composePageSheetRows } from "./page-picker.js";
   // The header's dot is a POSITION, and this is the module that says so.
   import { ordinalOf } from "../lib/page-ordinal.js";
@@ -261,7 +262,7 @@
   import { settingsGroups, settingsRowScreen, settingsSection } from "./settings-model.js";
   import { runExportZip } from "../lib/export/run.js";
   import { SHELL_SWITCH_KEY, shellSwitchChecked, shellSwitchValue } from "./shell-switch.js";
-  import { UNNAMED_NEW_DEVICE, disconnectSheet, pairErrorText, pairSide } from "./sync-model.js";
+  import { UNNAMED_NEW_DEVICE, deleteAccountSheet, disconnectSheet, pairErrorText, pairSide } from "./sync-model.js";
   import {
     DEFAULT_DEVICE_LABEL,
     PHRASE_COPIED,
@@ -285,6 +286,7 @@
     SORTS,
     memoryFilterCount,
     mergePinRows,
+    withReachedPages,
     removeMemoryFilter,
     showEverythingPatch,
     yesterdayOf,
@@ -324,6 +326,7 @@
     getAdjacentPage,
     getThread,
     getFocusesForDate,
+    getGroundData,
     getLineages,
     createLineage,
     setFocusLineage,
@@ -379,12 +382,15 @@
     syncForcePull,
     // Task 9g: the sync screen's `disconnect`, the desktop's own reset.
     syncReset,
+    // App Store 5.1.1(v): the sync screen's `delete account`.
+    syncDeleteAccount,
     // Task 9e: the laptop's trail management (LineageSelector) and its pin
     // scope move (SharedObjectsPanel), the same four commands.
     renameLineage,
     setLineageParent,
     deleteLineage,
     updatePinScope,
+    updatePinStatus,
     emitTrailMutated,
   } from "../lib/api.js";
 
@@ -417,6 +423,8 @@
     onTone?: (tone: string) => void,
     fontFamily?: string,
     onFontFamily?: (family: string) => void,
+    fontSize?: number,
+    onFontSize?: (px: number) => void,
   }} */
   let {
     dateLabel = undefined,
@@ -436,6 +444,10 @@
     onTone = () => {},
     fontFamily = "lora",
     onFontFamily = () => {},
+    // The body size (canvas_font_size), applied by App.svelte like tone and
+    // font; the shell persists it (claim 32, 0.8.3).
+    fontSize = 16,
+    onFontSize = () => {},
   } = $props();
 
   /** THE PLATFORM SEAM, READ ONCE. `platform.js` is the only file in
@@ -870,6 +882,23 @@
     if (row.id === "carry") await toggleCarry(pin);
     else if (row.id === "unpinNow") await unpin(pin);
     else if (row.id === "move") await movePin(pin, row.target ?? null);
+    else if (row.id === "close") await setPinStatus(pin, "closed");
+    else if (row.id === "reopen") await setPinStatus(pin, "open");
+  }
+
+  /** Claim 25: close or reopen a pin — `update_pin_status`, which syncs
+   *  (op_log::emit_pin). Patched once the write has landed, movePin's
+   *  order, so the row relabels only for a status the database holds. */
+  async function setPinStatus(pin, status) {
+    try {
+      await updatePinStatus(pin.id, status);
+    } catch (err) {
+      console.error("shell: could not change the pin's status", err);
+      return;
+    }
+    if (!live) return;
+    patchPin(pin.id, { status });
+    if (pushed.some((entry) => entry?.kind === "pins")) refreshPins();
   }
 
   /** A move from the `more` sheet: the same write the pin screen's trail
@@ -955,6 +984,20 @@
   let memoryQuery = $state("");
   let memoryMatchingIds = $state(null);
   let memorySearchTimer = null;
+
+  /** The rows the search and the picked day reached, kept so the list can
+   *  hold a page older than the hundred `getThread` read
+   *  (withReachedPages: found, and shown nowhere, on the A16). */
+  let memorySearchRows = $state([]);
+  let memoryDayRows = $state([]);
+  const memoryPages = $derived(withReachedPages(memoryPageList, memorySearchRows, memoryDayRows));
+  $effect(() => {
+    const day = memoryDay;
+    if (!day) { memoryDayRows = []; return; }
+    getFocusesForDate(day)
+      .then((rows) => { if (live && memoryDay === day) memoryDayRows = Array.isArray(rows) ? rows : []; })
+      .catch((err) => console.error("shell: could not read that day for memory", err));
+  });
 
   /** Whether the sheet offers a way to clear. MemoryScreen calls the same
    *  function for the count on its `filters` action; both read one rule
@@ -1095,12 +1138,16 @@
     if (memorySearchTimer) clearTimeout(memorySearchTimer);
     if (!next.trim()) {
       memoryMatchingIds = null;
+      memorySearchRows = [];
       return;
     }
     memorySearchTimer = setTimeout(async () => {
       try {
         const rows = await searchPages(next.trim());
-        if (live) memoryMatchingIds = new Set((rows || []).map((r) => r.id));
+        if (live) {
+          memorySearchRows = Array.isArray(rows) ? rows : [];
+          memoryMatchingIds = new Set((rows || []).map((r) => r.id));
+        }
       } catch (err) {
         console.error("shell: could not search", err);
       }
@@ -2014,6 +2061,11 @@
     carry: () => toggleCarry(artifactPin),
     /** The pin's trail — the picker sheet (`pinTrailRows`). */
     trail: () => openPinTrailSheet(),
+    /** Claim 25, the phone's half: the pin's own screen closes it, and a
+     *  closed one reopens. patchPin writes through to `artifactPin`, which
+     *  turns the row into its opposite under the thumb. */
+    close: () => artifactPin && setPinStatus(artifactPin, "closed"),
+    reopen: () => artifactPin && setPinStatus(artifactPin, "open"),
     /** The return beat: unpinning is part of the model. The draft dies
      *  with the pin — a write after the delete would be a save to a row
      *  that is gone — and the screen leaves once the delete has landed,
@@ -2143,7 +2195,7 @@
   let settingsSectionId = $state(null);
 
   const settingsRootGroups = $derived(
-    settingsGroups({ tone, font: fontFamily, sync: syncState, lock: lockOn }),
+    settingsGroups({ tone, font: fontFamily, size: String(fontSize), sync: syncState, lock: lockOn }),
   );
   const settingsSectionModel = $derived(
     settingsSection(settingsSectionId, {
@@ -2157,6 +2209,8 @@
       version: `${appVersion} · ${buildSha}`,
       exportZip: platform.exportZip,
       exportStatus,
+      earlierEdits: allowEarlierEdits,
+      size: String(fontSize),
     }),
   );
 
@@ -2286,9 +2340,24 @@
    *  name. A section with no entry picks nothing, which is the same
    *  "a row exists exactly when its action does" rule ARTIFACT_ROW_ACTIONS
    *  keeps. */
+  /** Claim 32: the body size, set on the phone, synced (canvas_font_size
+   *  is not local-only), so the laptop takes it. Repaint first, persist
+   *  second, as tone and font do. */
+  async function selectSize(next) {
+    const px = parseInt(next, 10);
+    if (!Number.isFinite(px)) return;
+    onFontSize(px);
+    try {
+      await setSetting("canvas_font_size", String(px));
+    } catch (err) {
+      console.error("shell: could not save the body size", err);
+    }
+  }
+
   const SETTINGS_CHOICES = {
     tone: selectTone,
     font: selectFont,
+    size: selectSize,
   };
 
   /** A choice row selects AND POPS, which is the promise the row itself
@@ -2374,6 +2443,15 @@
   const SETTINGS_TOGGLES = {
     yjs: setYjs,
     shell: setShellEnabled,
+    // Story S3. The flag publishes after the write lands, so the row and
+    // the canvas move together.
+    earlier: async (next) => {
+      try {
+        await setEarlierEdits(next);
+      } catch (err) {
+        console.error("shell: could not save edit earlier pages", err);
+      }
+    },
   };
 
   function toggleSetting(rowId, checked) {
@@ -2533,6 +2611,39 @@
     // would then hide both `set up sync` and the pair row's purpose for
     // the session. Off an account, no pairing is in progress to keep.
     if (live && !syncState?.configured) pairPhase = "waiting";
+  }
+
+  /** App Store 5.1.1(v). The screen's `delete account` row asks; this
+   *  sheet's destructive row deletes the account on the relay and then
+   *  clears this phone's sync state (commands.rs `sync_delete_account`),
+   *  disconnectSync's shape: the sheet closes first, one tap is one call,
+   *  and the re-read decides what the screen shows. Unlike disconnect it
+   *  can fail for a reason the writer must hear (offline, so nothing was
+   *  deleted), and the screen has no error surface, so the sheet opens
+   *  again saying so. */
+  let deletingAccount = false;
+  let deleteAccountFailed = $state(false);
+  const deleteAccountWords = $derived(deleteAccountSheet({ failed: deleteAccountFailed }));
+
+  async function deleteSyncAccount() {
+    openSheet = null;
+    if (deletingAccount) return;
+    deletingAccount = true;
+    let failed = false;
+    try {
+      await syncDeleteAccount();
+    } catch (err) {
+      console.error("shell: could not delete the sync account", err);
+      failed = true;
+    } finally {
+      deletingAccount = false;
+    }
+    await loadSyncDevices();
+    if (live && !syncState?.configured) pairPhase = "waiting";
+    if (failed) {
+      deleteAccountFailed = true;
+      openSheet = "sync-delete-account";
+    }
   }
 
   /** How long a pairing code lives, and how many times the showing device
@@ -3228,6 +3339,7 @@
 
   onMount(() => {
     live = true;
+    loadEarlierEdits();
 
     (async () => {
       try {
@@ -4150,7 +4262,27 @@
   // (CLAUDE.md). page-writable.js is that derivation, and it carries what
   // the missing arm was hiding — including that every fixture in this
   // file's own suite was a page from 1999.
-  const readonly = $derived(pageReadonly({ page, trailMode: loadedTrailMode, todayDateStr: clockDay, todayPageId }));
+  /** The writer's `edit_earlier_pages` setting (0.8.3, story S3), held
+   *  by earlier-edits-flag.js and published here, so turning it on from the
+   *  earlier page's own line makes that page writable where it is. */
+  let allowEarlierEdits = $state(false);
+  $effect(() => earlierEdits.subscribe((on) => { allowEarlierEdits = on; }));
+
+  const readonly = $derived(pageReadonly({ page, trailMode: loadedTrailMode, todayDateStr: clockDay, todayPageId, allowEarlierEdits }));
+
+  /** The earlier page's line (PageScreen, earlierPageMark): `today` is the
+   *  reading view's own write-today; `allow` turns the setting on, and the
+   *  canvas opens in place once the write has landed (claim 101). */
+  async function runEarlierChoice(id) {
+    if (id === "today") return READING_ROW_ACTIONS.today();
+    if (id === "allow") {
+      try {
+        await setEarlierEdits(true);
+      } catch (err) {
+        console.error("shell: could not turn on edit earlier pages", err);
+      }
+    }
+  }
 
   /** The ProseMirror node an activeBlock points at, or null. `pos` is a
    *  document position (`$from.before(1)`), so nodeAt is the lookup — and
@@ -5323,6 +5455,11 @@
    *  menu is asked for, and a subscription would put a query on the
    *  writer's typing path for a list nobody is looking at. */
   let dayList = $state([]);
+  /** Every day with a page (get_ground_data's writing_dates), read on each
+   *  open of the date sheet. dayList is the 60 latest pages, so on a busy
+   *  account it reaches back only a few days, and the grid left every older
+   *  day with writing unmarked and inert (A16, 2026-11-12). */
+  let writingDays = $state([]);
   let pageList = $state([]);
 
   /** `getLineages()` for the trail sheet, and what is typed into its
@@ -5429,7 +5566,7 @@
    *  for. One source, so the grid and the rows cannot disagree about
    *  which days exist. */
   const dayMarkedDays = $derived(
-    new Set(dayList.map((row) => row?.date).filter(Boolean)),
+    new Set([...dayList.map((row) => row?.date), ...writingDays].filter(Boolean)),
   );
 
   /** A day tapped on the grid. The sheet's rows carry the page to open;
@@ -5445,7 +5582,22 @@
       return;
     }
     const row = daySheetRows.find((r) => r.date === date);
-    if (row && !row.showing) openDay(row);
+    if (row) {
+      if (!row.showing) openDay(row);
+      return;
+    }
+    // A day older than the list: its first page, as the laptop's date
+    // picker opens one (Page.svelte handleDateSelect).
+    if (writingDays.includes(date)) openOlderDay(date);
+  }
+
+  async function openOlderDay(date) {
+    try {
+      const rows = await getFocusesForDate(date);
+      if (Array.isArray(rows) && rows.length) await openPageRow({ page: rows[0] });
+    } catch (err) {
+      console.error("shell: could not open that day", err);
+    }
   }
 
   async function openDateSheet() {
@@ -5458,6 +5610,9 @@
     }
     dayMonth = monthOf(page?.date ?? clockDay);
     openSheet = "date";
+    getGroundData()
+      .then((g) => { if (live) writingDays = Array.isArray(g?.writing_dates) ? g.writing_dates : []; })
+      .catch((err) => console.error("shell: could not read the days with writing", err));
     try {
       const rows = await getThread(DAY_FETCH, 0, "date");
       if (live) dayList = Array.isArray(rows) ? rows : [];
@@ -6339,6 +6494,8 @@
       onFocusLine={commitFocusLine}
       toast={toastMessage}
       trailMode={loadedTrailMode}
+      {allowEarlierEdits}
+      onEarlierChoice={runEarlierChoice}
       {page}
       {keyboardOpen}
       stripRow={toolbar.strip !== "none"}
@@ -6358,7 +6515,7 @@
     />
   {:else if active === "memory"}
     <MemoryScreen
-      pages={memoryPageList}
+      pages={memoryPages}
       pins={memoryPinList}
       lineages={memoryLineages}
       loading={memoryLoading}
@@ -6459,6 +6616,7 @@
     loading={readingLoading}
     todayStr={clockDay}
     {todayPageId}
+    {allowEarlierEdits}
     yesterdayStr={yesterdayOf(clockDay)}
     onBack={popScreen}
     onRow={runReadingRow}
@@ -6512,6 +6670,10 @@
     onEnabled={setSyncEnabled}
     onDisconnect={() => {
       openSheet = "sync-disconnect";
+    }}
+    onDeleteAccount={() => {
+      deleteAccountFailed = false;
+      openSheet = "sync-delete-account";
     }}
   />
 {/snippet}
@@ -7321,6 +7483,25 @@
   <RowGroup flush>
     <Row label={disconnectWords.stay} kind="action" onSelect={() => dismissedSheet("sync-disconnect")} />
     <Row label={disconnectWords.confirm} destructive={true} onSelect={disconnectSync} />
+  </RowGroup>
+</Sheet>
+
+<!--
+  App Store 5.1.1(v): DELETE ACCOUNT, CONFIRMED BY A SHEET — disconnect's
+  shape, `keep the account` first and the destructive row last. After a
+  failed call the same sheet says nothing was deleted, and its destructive
+  row is the retry.
+-->
+<Sheet
+  open={openSheet === "sync-delete-account"}
+  tag="sync-delete-account"
+  detent="half"
+  onDismiss={() => dismissedSheet("sync-delete-account")}
+>
+  <Note size="base">{deleteAccountWords.note}</Note>
+  <RowGroup flush>
+    <Row label={deleteAccountWords.stay} kind="action" onSelect={() => dismissedSheet("sync-delete-account")} />
+    <Row label={deleteAccountWords.confirm} destructive={true} onSelect={deleteSyncAccount} />
   </RowGroup>
 </Sheet>
 

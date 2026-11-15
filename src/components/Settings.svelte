@@ -1,5 +1,9 @@
 <script>
   import { onMount, onDestroy, tick } from "svelte";
+  import { earlierEdits, earlierEditsAllowed, setEarlierEdits } from "../lib/earlier-edits-flag.js";
+  import { accelFromKey, accelLabel } from "../lib/shortcut-accel.js";
+  import { getGlobalShortcut, setGlobalShortcut, getStartAtLogin, setStartAtLogin } from "../lib/api.js";
+  import { EARLIER_EDITS_NOTE } from "../shell/settings-model.js";
   import { setSetting, getSetting, setCloseToTray, deleteAllData, syncStatus, opLogStats, syncFlushNow, checkEncryptionStatus, exportPagesGui, backupDatabaseGui, sendNotification, setLockTimeout } from "../lib/api.js";
   import { wipeReadiness, mayWipeNow } from "../lib/wipe-readiness.js";
   import { runExport } from "../lib/export/run.js";
@@ -83,6 +87,10 @@
       const c = await getSetting("close_to_tray");
       closeToTray = c === "true";
     } catch {}
+    if (!isMobilePlatform) {
+      try { shortcut = await getGlobalShortcut(); } catch {}
+      try { startAtLogin = await getStartAtLogin(); } catch {}
+    }
     try {
       yjsEnabled = await isYjsEnabled();
     } catch {}
@@ -124,6 +132,20 @@
   let restoreLastPage = $state(false);
   let closeToTray = $state(false);
 
+  // Story S3 (0.8.3): edit earlier pages, synced, held by the flag module
+  // so the open page follows the switch without a reload.
+  let earlierEditsOn = $state(earlierEditsAllowed());
+  $effect(() => earlierEdits.subscribe((on) => { earlierEditsOn = on; }));
+  // Toggle has already flipped `checked` and hands the new value.
+  async function toggleEarlierEdits(next) {
+    try {
+      await setEarlierEdits(next);
+    } catch (err) {
+      console.error("Failed to save edit earlier pages:", err);
+      earlierEditsOn = !next;
+    }
+  }
+
   // UI scale (chrome density): independent of editor body font size.
   // Controls --ui-scale so every rem in the design system scales together.
   const uiScaleOptions = [
@@ -153,6 +175,47 @@
       await setSetting("restore_last_page", restoreLastPage ? "true" : "false");
     } catch (err) {
       console.error("Failed to save restore-last-page:", err);
+    }
+  }
+
+  // 0.8.3 (stories desktop-shortcut-setting, desktop-start-at-login): the
+  // shortcut that brings shizumu forward, recorded from the next keys
+  // pressed or turned off; and start at login, into the tray. Both stay on
+  // this machine (desktop.rs).
+  let shortcut = $state({ value: "super+shift+w", reason: null });
+  let shortcutRecording = $state(false);
+  let shortcutNote = $state("");
+  let startAtLogin = $state(false);
+
+  function recordShortcut() {
+    shortcutNote = "press the keys…";
+    shortcutRecording = true;
+  }
+  async function onShortcutKey(e) {
+    if (!shortcutRecording) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "Escape") { shortcutRecording = false; shortcutNote = ""; return; }
+    const got = accelFromKey(e);
+    if (got.wait) return;
+    shortcutRecording = false;
+    if (got.refuse) { shortcutNote = got.refuse; return; }
+    await applyShortcut(got.accel);
+  }
+  async function applyShortcut(accel) {
+    try {
+      shortcut = await setGlobalShortcut(accel);
+      shortcutNote = "";
+    } catch (err) {
+      shortcutNote = String(err?.message || err);
+    }
+  }
+  async function toggleStartAtLogin(next) {
+    try {
+      startAtLogin = await setStartAtLogin(next);
+    } catch (err) {
+      console.error("Failed to save start at login:", err);
+      startAtLogin = !next;
     }
   }
 
@@ -595,11 +658,34 @@
               <Toggle bind:checked={restoreLastPage} onChange={toggleRestoreLastPage} label="open last page" />
             {/snippet}
           </Row>
+          <Row description={EARLIER_EDITS_NOTE}>
+            edit earlier pages
+            {#snippet trailing()}
+              <Toggle bind:checked={earlierEditsOn} onChange={toggleEarlierEdits} label="edit earlier pages" />
+            {/snippet}
+          </Row>
           {#if !isMobilePlatform}
             <Row description="closing the window keeps shizumu in the system tray instead of quitting.">
               close to tray
               {#snippet trailing()}
                 <Toggle bind:checked={closeToTray} onChange={toggleCloseToTray} label="close to tray" />
+              {/snippet}
+            </Row>
+
+            <Row description={shortcutNote || shortcut.reason || "brings shizumu forward from anywhere, or hides it."}>
+              shortcut
+              {#snippet trailing()}
+                <span class="shortcut-value" data-shortcut={shortcut.value}>{shortcutRecording ? "…" : accelLabel(shortcut.value)}</span>
+                <button type="button" class="shortcut-btn" onclick={recordShortcut} onkeydown={onShortcutKey}>{shortcutRecording ? "press keys" : "change"}</button>
+                {#if shortcut.value !== "off"}
+                  <button type="button" class="shortcut-btn" onclick={() => applyShortcut("off")}>turn off</button>
+                {/if}
+              {/snippet}
+            </Row>
+            <Row description="with close to tray on, it waits in the tray, the shortcut ready.">
+              start shizumu when i log in
+              {#snippet trailing()}
+                <Toggle bind:checked={startAtLogin} onChange={toggleStartAtLogin} label="start shizumu when i log in" />
               {/snippet}
             </Row>
           {/if}
@@ -786,11 +872,33 @@
             <Toggle bind:checked={restoreLastPage} onChange={toggleRestoreLastPage} label="open last page" />
           {/snippet}
         </Row>
+        <Row description={EARLIER_EDITS_NOTE}>
+          edit earlier pages
+          {#snippet trailing()}
+            <Toggle bind:checked={earlierEditsOn} onChange={toggleEarlierEdits} label="edit earlier pages" />
+          {/snippet}
+        </Row>
         {#if !isMobilePlatform}
           <Row description="closing the window keeps shizumu in the system tray instead of quitting.">
             close to tray
             {#snippet trailing()}
               <Toggle bind:checked={closeToTray} onChange={toggleCloseToTray} label="close to tray" />
+            {/snippet}
+          </Row>
+          <Row description={shortcutNote || shortcut.reason || "brings shizumu forward from anywhere, or hides it."}>
+            shortcut
+            {#snippet trailing()}
+              <span class="shortcut-value" data-shortcut={shortcut.value}>{shortcutRecording ? "…" : accelLabel(shortcut.value)}</span>
+              <button type="button" class="shortcut-btn" onclick={recordShortcut} onkeydown={onShortcutKey}>{shortcutRecording ? "press keys" : "change"}</button>
+              {#if shortcut.value !== "off"}
+                <button type="button" class="shortcut-btn" onclick={() => applyShortcut("off")}>turn off</button>
+              {/if}
+            {/snippet}
+          </Row>
+          <Row description="with close to tray on, it waits in the tray, the shortcut ready.">
+            start shizumu when i log in
+            {#snippet trailing()}
+              <Toggle bind:checked={startAtLogin} onChange={toggleStartAtLogin} label="start shizumu when i log in" />
             {/snippet}
           </Row>
         {/if}
@@ -956,6 +1064,27 @@
     font-family: "DM Mono", monospace;
     font-size: 0.6875rem;
     color: var(--ink-soft);
+  }
+
+  .shortcut-value {
+    font-family: "DM Mono", monospace;
+    font-size: 0.6875rem;
+    color: var(--ink-soft);
+    margin-right: 0.5rem;
+  }
+  .shortcut-btn {
+    all: unset;
+    cursor: pointer;
+    font-family: "DM Mono", monospace;
+    font-size: 0.6875rem;
+    color: var(--accent-text);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    margin-left: 0.5rem;
+  }
+  .shortcut-btn:focus-visible {
+    outline: 2px solid var(--accent-text);
+    outline-offset: 2px;
   }
 
   .export-progress,

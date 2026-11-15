@@ -621,6 +621,21 @@ export function groupPinsByTrail({ pins = [], lineages = [], scope = null } = {}
  * @param {Array<any>|null} searchResults - FTS hits, or null when not searching
  * @param {"date"|"updated_at"} [sort]
  */
+/**
+ * The loaded pages with a picked day's own pages added. Memory loads the
+ * most recent hundred (Memory.svelte THREAD_CAP), and a day picked off the
+ * calendar only narrowed those: a day older than them listed nothing,
+ * though it held writing (A16 rig 2026-11-14, S3.106.2: 2 nov in an
+ * account of 1218 pages). Each page once, the loaded row winning.
+ * @param {any[]} pages
+ * @param {any[]|null} dayPages
+ */
+export function withDayPages(pages, dayPages) {
+  if (!Array.isArray(dayPages) || !dayPages.length) return pages;
+  const have = new Set(pages.map((p) => p.id));
+  return [...pages, ...dayPages.filter((p) => p && p.id != null && !have.has(p.id))];
+}
+
 export function memoryPool(pages, searchResults, sort = "date") {
   if (!searchResults) return pages;
   const loaded = new Map(pages.map((p) => [p.id, p]));

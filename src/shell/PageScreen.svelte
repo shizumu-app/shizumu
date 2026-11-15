@@ -584,7 +584,7 @@
   // The same call ShellApp makes for `disabledIds`, not a second reading of
   // the same rule — see page-writable.js for what the second arm is and
   // what it was hiding.
-  import { pageReadonly, readonlyNote } from "./page-writable.js";
+  import { pageReadonly, earlierPageMark } from "./page-writable.js";
   import { saveHealth } from "../lib/save-health.js";
   import { caretScrollDelta, caretRecheckWarranted, typingElsewhere } from "./caret-visible.js";
   import { viewportSnapshot } from "../lib/keyboard-state.js";
@@ -621,6 +621,8 @@
     onChartOpen?: ((params: object | null) => void) | null,
     onDragActive?: ((active: boolean) => void) | null,
     onScrollEdges?: ((edges: {atTop: boolean, atBottom: boolean}) => void) | null,
+    allowEarlierEdits?: boolean,
+    onEarlierChoice?: ((id: "today" | "allow") => void) | null,
   }} */
   let {
     dateLabel,
@@ -635,6 +637,12 @@
     // todayPageId): writable by identity, so no frontend clock is asked
     // to agree that it is today. See page-writable.js.
     todayPageId = null,
+    // The writer's `edit_earlier_pages` setting (0.8.3, story S3), and what
+    // the earlier-page line's choices do (`today`, `allow`). ShellApp owns
+    // both: the setting is synced, and today is a page this screen cannot
+    // make.
+    allowEarlierEdits = false,
+    onEarlierChoice = null,
     pageCount = 1,
     pageNumber = 1,
     pinCount = null,
@@ -702,7 +710,7 @@
    *  making a second call — the two-copies-of-one-rule that
    *  page-writable.js exists to end, one file down instead of one file
    *  across. */
-  const readonly = $derived(pageReadonly({ page, trailMode, todayPageId, ...(todayDateStr ? { todayDateStr } : {}) }));
+  const readonly = $derived(pageReadonly({ page, trailMode, todayPageId, allowEarlierEdits, ...(todayDateStr ? { todayDateStr } : {}) }));
 
   /** The sentence that goes with it, or null on a page that takes writing.
    *
@@ -711,7 +719,7 @@
    *  is a canvas that is quiet while the note says it is writable, or the
    *  reverse, and reading them off one function in one module is what makes
    *  that unrepresentable. */
-  const refusal = $derived(readonlyNote({ page, trailMode, todayDateStr, todayPageId }));
+  const refusal = $derived(earlierPageMark({ page, trailMode, todayPageId, allowEarlierEdits, ...(todayDateStr ? { todayDateStr } : {}) }));
 
   /** Screen's two lent capabilities: its own box, and moving its scroll. */
   let scroller = $state(null);
@@ -1666,7 +1674,25 @@
     from the same inputs as `readonly` itself.
   -->
   {#if refusal}
-    <p class="ps-refusal">{refusal}</p>
+    <!-- 0.8.3 (story S3): the line names what this page allows and carries
+         its ways on — `write today`, and `edit earlier pages`, which makes
+         this same page writable where it is; with the setting on it says
+         which day is being edited, beside `today`. earlierPageMark decides
+         all of it from the same inputs as `readonly`. -->
+    <div class="ps-refusal" data-mark={refusal.kind}>
+      <span class="ps-refusal-text">{refusal.text}</span>
+      {#if onEarlierChoice}
+        <!-- The choices are ToolbarButtons for the 44px floor (shell rule:
+             no bare button element). On click, not pointerdown: no editor
+             selection to keep on this line, and the page it opens must not
+             take the lift of the same tap. -->
+        <span class="ps-refusal-choices">
+          {#each refusal.choices as choice (choice.id)}
+            <ToolbarButton label={choice.label} id={choice.id} activateOn="click" onPress={() => onEarlierChoice(choice.id)} />
+          {/each}
+        </span>
+      {/if}
+    </div>
   {/if}
 
   <!-- A save that did not land. Stays until one does (save-health.js); the
@@ -1869,6 +1895,23 @@
     font-size: var(--text-xs);
     line-height: var(--leading-base);
     color: var(--ink-soft);
+  }
+  .ps-refusal {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--space-2);
+  }
+  .ps-refusal-choices {
+    display: inline-flex;
+    flex-wrap: wrap;
+    /* The buttons' own 44px boxes would push the note's line apart; the
+       negative margin keeps the sentence where it sat, the target stays. */
+    margin: calc(-1 * var(--space-2)) 0;
+  }
+  .ps-refusal-choices :global(.shell-toolbar-button) {
+    color: var(--accent-text);
+    font-size: var(--text-xs);
   }
 
   /* The left inset IS the gutter: spec §2's 20px side padding plus its

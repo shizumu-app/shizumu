@@ -226,19 +226,19 @@ describe("PinArtifactScreen — the rows", () => {
     // With a callback: without one Row renders every row inert (a div, no
     // chevron), which is right for a host that cannot act and wrong here.
     const { target } = mount({ pin: pin(), onRow: vi.fn() });
-    expect(rowLabels(target)).toEqual(["open the page it came from", "carry forward", "unpin"]);
+    expect(rowLabels(target)).toEqual(["open the page it came from", "carry forward", "close", "unpin"]);
     const rows = [...target.querySelectorAll(".shell-row")];
-    expect(rows.map((r) => r.dataset.kind)).toEqual(["push", "action", "action"]);
+    expect(rows.map((r) => r.dataset.kind)).toEqual(["push", "action", "action", "action"]);
     expect(rows[0].querySelector(".shell-row-chevron")).not.toBeNull();
     expect(rows[1].querySelector(".shell-row-chevron")).toBeNull();
-    expect(rows[2].dataset.destructive).toBeUndefined();
+    expect(rows[3].dataset.destructive).toBeUndefined();
   });
 
   it("routes every row through its one callback", () => {
     const onRow = vi.fn();
     const { target } = mount({ pin: pin(), onRow });
     for (const row of target.querySelectorAll(".shell-row")) row.click();
-    expect(onRow.mock.calls.map((c) => c[0])).toEqual(["source", "carry", "unpin"]);
+    expect(onRow.mock.calls.map((c) => c[0])).toEqual(["source", "carry", "close", "unpin"]);
   });
 
   it("offers an orphaned pin its cache and only the unpin", () => {

@@ -1,11 +1,13 @@
 <script>
+  import { linkFor } from "../lib/desktop-actions.js";
+  import { writeClipboard } from "../lib/clipboard-write.js";
   import { onMount, onDestroy, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { fade } from "../lib/motion.js";
   import ThreadCard from "./ThreadCard.svelte";
   import ThreadPageView from "./ThreadPageView.svelte";
   import TrailMap from "./TrailMap.svelte";
-  import { getTrailPageCounts, getTrailPinCounts, updatePinAutoInsert, updatePinScope, getThread, searchPages, getGroundData, getLineages, getSetting, setSetting, getPins, updatePinContent, deletePin, getPageForMention, loadPageContentForModal, savePageContentWithPinRefresh } from "../lib/api.js";
+  import { getFocusesForDate, getTrailPageCounts, getTrailPinCounts, updatePinAutoInsert, updatePinScope, updatePinStatus, getThread, searchPages, getGroundData, getLineages, getSetting, setSetting, getPins, updatePinContent, deletePin, getPageForMention, loadPageContentForModal, savePageContentWithPinRefresh } from "../lib/api.js";
   import { writePinEdit, textIntoNode } from "../lib/pin-edit-route.js";
   import { pinTitleAuthority } from "../lib/pin-title-authority.js";
   import { buildTreeList } from "../lib/trail-utils.js";
@@ -34,7 +36,7 @@
   import PinRow from "./pins/PinRow.svelte";
   import PinArtifactModal from "./pins/PinArtifactModal.svelte";
   import PinNoteModal from "./pins/PinNoteModal.svelte";
-  import { applyDateFilter, groupPinsByTrail, memoryPool, searchDateFilter } from "../lib/memory-filters.js";
+  import { applyDateFilter, groupPinsByTrail, memoryPool, searchDateFilter, withDayPages } from "../lib/memory-filters.js";
   import { getLocalDateStr } from "../lib/utils.js";
   import { trailSidebarModel, untrailedPageCount, trailCountText, memoryPinSourceLine } from "../lib/memory-trails.js";
   import { activeFilterPills, memoryCountLine, trailPoolCap } from "../lib/memory-filter-bar.js";
@@ -428,13 +430,24 @@
     trails: new Set(),
     untrailedOnly: false,
   });
+  // A picked day's own pages, read for it: the hundred loaded may not reach
+  // that far back (withDayPages).
+  let dayPages = $state(/** @type {any[]|null} */ (null));
+  $effect(() => {
+    const day = dateFilter && dateFilter.kind === "specific" ? dateFilter.date : null;
+    if (!day) { dayPages = null; return; }
+    getFocusesForDate(day)
+      .then((rows) => { if (dateFilter && dateFilter.kind === "specific" && dateFilter.date === day) dayPages = Array.isArray(rows) ? rows : null; })
+      .catch(() => {});
+  });
+  let poolPages = $derived(withDayPages(pages, dayPages));
   let filteredPages = $derived.by(() => {
     // Search filters the list, no dim treatment. When the FTS query is
     // active the hits ARE the list — every one of them, not only those
     // among the pages memory loaded (memoryPool) — and non-matches
     // disappear from the timeline / trail map entirely.
     const searching = !!(searchResults && searchQuery.trim());
-    let r = applyScopeFilter(memoryPool(pages, searching ? searchResults : null, sort), effectiveScope);
+    let r = applyScopeFilter(memoryPool(poolPages, searching ? searchResults : null, sort), effectiveScope);
     r = r.filter((p) => pageMatches(p, nonScopeFilters, getLineageMode));
     r = applyDateFilter(r, searchDateFilter(dateFilter, { searching, chosen: dateChosen }), todayStr);
     return r;
@@ -450,7 +463,7 @@
   // search stay applied: they are the question, not a filter on its answer.
   let pagesSearching = $derived(!!(searchResults && searchQuery.trim()));
   let pagesBeforeHiding = $derived.by(() => {
-    let r = applyScopeFilter(memoryPool(pages, pagesSearching ? searchResults : null, sort), effectiveScope);
+    let r = applyScopeFilter(memoryPool(poolPages, pagesSearching ? searchResults : null, sort), effectiveScope);
     const unhidden = { ...nonScopeFilters, pinned: false };
     return r.filter((p) => pageMatches(p, unhidden, getLineageMode));
   });
@@ -671,6 +684,14 @@
     try { await updatePinAutoInsert(pin.id, next); } catch (err) {
       console.error("carry forward from memory:", err);
       patchPin(pin.id, { auto_insert: pin.auto_insert });
+    }
+  }
+  // Claim 25: close or reopen from memory's pin row, as the panel does.
+  async function setPinStatus(pin, status) {
+    patchPin(pin.id, { status });
+    try { await updatePinStatus(pin.id, status); } catch (err) {
+      console.error("pin status from memory:", err);
+      patchPin(pin.id, { status: pin.status });
     }
   }
   async function movePinTo(pin, target) {
@@ -997,6 +1018,8 @@
                 onClick={() => openPin(pin)}
                 onCarryForward={() => toggleCarry(pin)}
                 onMove={(target) => movePinTo(pin, target)}
+                onStatus={(status) => setPinStatus(pin, status)}
+                onCopyLink={() => writeClipboard({ text: linkFor("pin", pin.id) }).catch((err) => console.error("copy link:", err))}
                 onDelete={() => deletePinAndClose(pin.id)}
               />
             {/each}

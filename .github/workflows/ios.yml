@@ -122,10 +122,13 @@ concurrency:
 
 jobs:
   build:
-    # The private snapshot repo only. strip-and-push copies this file to the
-    # public mirror, where a v* tag or any pull request would start a macOS
-    # build with no signing secrets, fail, and leave a red mark on the release.
-    if: github.repository == 'shizumu-app/shizumu-mobile-shell'
+    # The private snapshot repo, and the public mirror for a v* tag or a
+    # dispatch (0.8.3: the mirror holds the signing secrets now, and the tag
+    # strip-and-push makes is what builds the release). Never a pull request
+    # on the mirror: a fork's PR gets no secrets and would only spend minutes.
+    if: >-
+      github.repository == 'shizumu-app/shizumu-mobile-shell' ||
+      (github.repository == 'shizumu-app/shizumu' && github.event_name != 'pull_request')
     runs-on: macos-15
     # A cold Rust build of this project for a new target is slow (the Android
     # equivalent budgets 30-45 minutes cold, dominated by sqlcipher + vendored
@@ -682,9 +685,16 @@ jobs:
           # here is attacker-controlled, but a `run:` block that splices
           # ${{ }} straight into shell is the shape of the standard Actions
           # script-injection bug, and it is not worth having one to imitate.
-          BUILD_NUMBER: ${{ github.run_number }}
+          # The mirror's run numbers start again at 1, below the builds the
+          # private repo has already uploaded for a version; App Store
+          # Connect wants each upload of a version numbered higher, so the
+          # mirror's are offset by 1000.
+          RUN_NUMBER: ${{ github.run_number }}
+          ON_MIRROR: ${{ github.repository == 'shizumu-app/shizumu' }}
         run: |
           set -euo pipefail
+          BUILD_NUMBER="$RUN_NUMBER"
+          if [ "$ON_MIRROR" = "true" ]; then BUILD_NUMBER=$((RUN_NUMBER + 1000)); fi
           # --build-number is VERIFIED to exist: the CLI config schema says
           # "The `tauri ios build` CLI command has a `--build-number <number>`
           # option that lets you append a build number to the app version".

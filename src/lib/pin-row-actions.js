@@ -13,7 +13,7 @@
 // list (ruling 6), so a pin offers the same things wherever you meet it.
 
 /**
- * @typedef {{ id: string, label: string, ariaLabel?: string, confirm?: { prompt: string, yes: string, no: string }, target?: string|null, group?: string }} PinAction
+ * @typedef {{ id: string, label: string, ariaLabel?: string, confirm?: { prompt: string, yes: string, no: string }, target?: string|null, group?: string, status?: string }} PinAction
  */
 
 /**
@@ -52,11 +52,38 @@ export function offersCarryForward(pin) {
 }
 
 /**
+ * Close or reopen (claim 25), or nothing. A pin's `status` is ONE column
+ * holding open, closed, orphaned and diverged, so only an open pin closes
+ * and only a closed one reopens: closing an orphan would write over the
+ * fact that its page is gone. A missing status is open (the column's
+ * default, 008_shared_objects.sql). `status` is what the action writes.
+ *
+ * Nothing offered this from 2026-05-16 (72394051 swept togglePinStatus as
+ * stranded) to 0.8.3, and updatePinStatus had no caller on either device.
+ *
  * @param {any} pin
- * @param {{ lineages?: any[], title?: string, canPutOnPage?: boolean, canRename?: boolean }} ctx
+ * @returns {PinAction|null}
+ */
+export function pinStatusAction(pin) {
+  const status = pin?.status ?? "open";
+  if (status === "open") return { id: "close", label: "close", group: "status", status: "closed" };
+  if (status === "closed") return { id: "reopen", label: "reopen", group: "status", status: "open" };
+  return null;
+}
+
+/**
+ * @param {any} pin
+ * `canChangeStatus`: false where the host has no close to run, so the row
+ * is not offered (a row exists exactly when its action does).
+ *
+ * `canCopyLink`: the laptop's rows copy a shizumu://pin/<id> link (0.8.3,
+ * story desktop-shizumu-links, claim 131); the phone's do not, because the
+ * link opens the desktop app.
+ *
+ * @param {{ lineages?: any[], title?: string, canPutOnPage?: boolean, canRename?: boolean, canChangeStatus?: boolean, canCopyLink?: boolean }} ctx
  * @returns {{ primary: PinAction[], more: PinAction[] }}
  */
-export function pinRowActions(pin, { lineages = [], title = "", canPutOnPage = true, canRename = true } = {}) {
+export function pinRowActions(pin, { lineages = [], title = "", canPutOnPage = true, canRename = true, canChangeStatus = true, canCopyLink = false } = {}) {
   const name = (title || "").trim() || "this pin";
   const primary = [{ id: "open", label: "open", ariaLabel: `open ${name}` }];
   if (canPutOnPage) primary.push({ id: "putOnPage", label: "put on page", ariaLabel: `put ${name} on this page` });
@@ -70,7 +97,10 @@ export function pinRowActions(pin, { lineages = [], title = "", canPutOnPage = t
     );
   }
   if (canRename) more.push({ id: "rename", label: "rename", group: "edit" });
+  if (canCopyLink) more.push({ id: "copy-link", label: "copy link", group: "edit" });
   more.push(...pinMoveActions(pin, lineages));
+  const status = canChangeStatus ? pinStatusAction(pin) : null;
+  if (status) more.push(status);
   more.push({
     id: "unpin",
     label: "unpin…",

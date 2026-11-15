@@ -5,7 +5,8 @@
   import Memory from "./components/Memory.svelte";
   import Onboarding from "./components/Onboarding.svelte";
   import LockScreen from "./components/LockScreen.svelte";
-  import { checkOnboardingComplete, getSetting, checkEncryptionStatus, createNewPage, syncFlushNow, lockApp, getStartupFailure } from "./lib/api.js";
+  import { checkOnboardingComplete, getSetting, checkEncryptionStatus, createNewPage, syncFlushNow, lockApp, getStartupFailure, takeDesktopActions, getOrCreateToday, getPageForMention, getPinForReference } from "./lib/api.js";
+  import { intentFor } from "./lib/desktop-actions.js";
   import { shouldAutoLock, readLockState, markJustUnlocked, consumeJustUnlocked, LOCK_SETTINGS_EVENT } from "./lib/auto-lock.js";
   import { startupScreen } from "./lib/startup-gate.js";
   import StartupFailure from "./components/StartupFailure.svelte";
@@ -27,7 +28,7 @@
   import { swipeIntent } from "./lib/swipe-intent.js";
   import { initNavStack, navPush, navClose, navPopAll, navBack, subscribe as navSubscribe } from "./lib/navstack.js";
   import { get } from "svelte/store";
-  import { keyboardOpen, isTextFieldElement } from "./lib/keyboard-state.js";
+  import { isTextFieldElement } from "./lib/keyboard-state.js";
   import { atLastPage } from "./lib/page-rail-state.js";
   import { barVisible } from "./lib/bar-visibility.js";
 
@@ -96,6 +97,67 @@
 
   // For continuing a focus from memory
   let continueFocus = $state(null);
+
+  // What a launch asked of the page once it is open (0.8.3): a capture to
+  // add, a file to attach, a pin to reveal. Page applies it when the page
+  // it names has loaded (`pageId`), once (`seq`).
+  let desktopIntent = $state(null);
+  let desktopNotice = $state("");
+  let desktopSeq = 0;
+  let desktopNoticeTimer = null;
+  function sayDesktop(text) {
+    desktopNotice = text;
+    clearTimeout(desktopNoticeTimer);
+    desktopNoticeTimer = setTimeout(() => { desktopNotice = ""; }, 6000);
+  }
+
+  /** Open a page row on the writing surface (Page's continueFocus effect). */
+  function openRow(row, extra = null) {
+    continueFocus = { page_id: row.id, date: row.date, page_number: row.page_number };
+    space = "page";
+    if (extra) desktopIntent = { seq: ++desktopSeq, pageId: row.id, ...extra };
+  }
+
+  async function drainDesktopActions() {
+    let actions = [];
+    try { actions = (await takeDesktopActions()) || []; } catch { return; }
+    for (const action of actions) {
+      const intent = intentFor(action);
+      try {
+        if (intent.open === "today") {
+          const r = await getOrCreateToday();
+          if (r?.page) openRow(r.page);
+        } else if (intent.open === "new") {
+          const r = await createNewPage(getLocalDateStr());
+          continueFocus = r?.page || null;
+          space = "page";
+        } else if (intent.open === "page") {
+          const row = await getPageForMention(intent.id);
+          if (row) openRow(row);
+          else sayDesktop("this page is not on this device.");
+        } else if (intent.open === "pin") {
+          const pin = await getPinForReference(intent.id);
+          if (!pin) sayDesktop("this pin is not on this device.");
+          else if (!pin.source_page_id) sayDesktop("this pin's page is gone. the pin is still in memory.");
+          else {
+            const row = await getPageForMention(pin.source_page_id);
+            if (row) openRow(row, { revealPin: intent.id });
+            else sayDesktop("this pin's page is gone. the pin is still in memory.");
+          }
+        } else if (intent.capture !== undefined) {
+          const r = await getOrCreateToday();
+          if (r?.page) openRow(r.page, { capture: intent.capture });
+        } else if (intent.attach !== undefined) {
+          const r = await getOrCreateToday();
+          if (r?.page) openRow(r.page, { attach: intent.attach });
+        } else {
+          console.info("desktop action ignored:", intent.ignore);
+        }
+      } catch (err) {
+        console.error("desktop action failed:", action, err);
+      }
+    }
+  }
 
   // Platform detection + window controls
   let isMacOS = $state(false);
@@ -217,6 +279,13 @@
     if (isTauri) {
       import("@tauri-apps/api/event")
         .then(({ listen }) => listen("sync-pulled", async () => {
+          // The body size syncs (claim 32): set on the other device, it is
+          // applied here without a restart. The interface size does not
+          // (ui_scale is local-only), so each device keeps its own.
+          try {
+            const px = parseInt(await getSetting("canvas_font_size"), 10);
+            if (Number.isFinite(px) && px !== fontSize) handleFontSizeChange(px);
+          } catch {}
           const st = await readLockState({ checkEncryptionStatus, getSetting });
           if (st.encrypted !== undefined) isEncrypted = st.encrypted;
           if (st.timeoutMin !== undefined) lockTimeoutMin = st.timeoutMin;
@@ -244,13 +313,18 @@
       }
     }, 30000);
 
-    // Tray "new page" hook — creates page and forces reload
-    window.__shizumu_new_page = async () => {
-      const today = getLocalDateStr();
-      const result = await createNewPage(today);
-      continueFocus = result?.page || null;
-      space = "page";
-    };
+    // A launch's page actions (0.8.3, src-tauri/src/desktop.rs): the tray's
+    // and D-Bus's new page, `shizumu --new-page` / `--capture`, a
+    // shizumu:// link, a file handed to the app. Rust queues them and says
+    // `desktop://actions`; this drains the queue, and once at mount for the
+    // first launch's own, which arrive before anything listens. The old
+    // window.__shizumu_new_page hook was an eval after a fixed sleep.
+    if (isTauri) {
+      import("@tauri-apps/api/event")
+        .then(({ listen }) => listen("desktop://actions", () => drainDesktopActions()))
+        .catch(() => {});
+      drainDesktopActions();
+    }
 
     // Flush pending sync uploads before the OS suspends the process — see
     // lib/sync-flush-on-hide.js for why this is two events, not one, and
@@ -571,7 +645,7 @@
   // local reactive state) since nothing here needs to re-render on them —
   // Page.svelte and keyboard-state.js are the owners.
   function currentSwipeIntent(edge) {
-    return swipeIntent({ edge, space, navDepth: navSnap.depth, atLastPage: get(atLastPage), keyboardOpen: get(keyboardOpen) });
+    return swipeIntent({ edge, space, navDepth: navSnap.depth, atLastPage: get(atLastPage), typing: editing });
   }
 
   function runSwipeIntent(edge) {
@@ -792,6 +866,8 @@
         onTone={handleToneChange}
         {fontFamily}
         onFontFamily={handleFontFamilyChange}
+        {fontSize}
+        onFontSize={handleFontSizeChange}
       />
     {/if}
   {:else if space === "page"}
@@ -805,7 +881,11 @@
       onFontSizeChange={handleFontSizeChange}
       onDeleteAll={handleDeleteAll}
       {continueFocus}
+      {desktopIntent}
     />
+    {#if desktopNotice}
+      <div class="desktop-notice" role="status">{desktopNotice}</div>
+    {/if}
   {:else if space === "memory"}
     <Memory
       onNavigatePage={() => {
@@ -846,7 +926,7 @@
          which the two-trees rule keeps off the shell branch. The P5 plan
          carries that as a precondition of the switch-over. -->
     <MobileActionBar
-      hidden={!barVisible({ hideBarNav: navSnap.hideBar, keyboardOpen: kbOpen })}
+      hidden={!barVisible({ hideBarNav: navSnap.hideBar, typing: editing })}
       onPages={barPages}
       onMemory={barMemory}
       onSettings={barSettings}
@@ -858,6 +938,24 @@
 </main>
 
 <style>
+  /* 0.8.3: a link or a launch that could not be done says why (desktop
+     actions). In the flow above the page's own header would shift it, so it
+     floats, small and at the top, and leaves on its own. */
+  .desktop-notice {
+    position: fixed;
+    top: var(--space-3, 0.75rem);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 50;
+    padding: 0.375rem 0.75rem;
+    border-radius: var(--radius-md, 6px);
+    background: var(--surface-raised, var(--canvas));
+    color: var(--ink);
+    font-family: var(--font-ui);
+    font-size: 0.75rem;
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+  }
+
   .app-shell {
     width: 100%;
     /* --app-height is the visible-viewport height, kept current by

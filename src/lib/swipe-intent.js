@@ -24,11 +24,13 @@
  * @param {"page"|"memory"|string} state.space  the current space
  * @param {number} state.navDepth            navstack depth (open sheets etc.)
  * @param {boolean} state.atLastPage         true when there's no next page on the rail
- * @param {boolean} state.keyboardOpen       true when the on-screen keyboard is up
+ * @param {boolean} state.typing             true while a text field holds focus
+ *   (text-focus.js). It was `keyboardOpen`, a viewport belief that could
+ *   freeze true and kill every edge swipe for the session (0.8.3).
  * @returns {"back"|"prev"|"next"|"create"|null}  null means "ignore this gesture"
  */
-export function swipeIntent({ edge, space, navDepth = 0, atLastPage = false, keyboardOpen = false }) {
-  if (keyboardOpen) return null;
+export function swipeIntent({ edge, space, navDepth = 0, atLastPage = false, typing = false }) {
+  if (typing) return null;
   if (edge === "left") {
     // Something is open — dismiss it, same as hardware back.
     if (navDepth > 0 || space === "memory") return "back";

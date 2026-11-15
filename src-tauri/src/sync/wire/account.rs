@@ -1,5 +1,7 @@
 //! `POST /v1/account/email` and `GET /v1/account/email-status` — web-access
-//! account email management.
+//! account email management — and `DELETE /v1/users/<uid>`, which deletes
+//! the whole account on the relay (relay v0.2.2, multi_user relays only; a
+//! single_user relay answers 403 `endpoint_disabled`).
 //!
 //! Both endpoints are device-signed via §5.1. The path has no `:uid` segment;
 //! the relay identifies the caller via the Ed25519 signature headers alone.
@@ -56,6 +58,35 @@ pub fn set_email(
     Err(extract_wire_error(resp))
 }
 
+/// `DELETE /v1/users/<uid>` — delete this account on the relay: every
+/// device, op, attachment and the email. Signed by this device. Ok on any
+/// 2xx; the caller then clears local sync state (the device no longer
+/// exists on the relay, so every later signed call would fail).
+pub fn delete_account(
+    relay_url: &str,
+    device_keys: &DeviceKeys,
+    user_id: &str,
+) -> Result<(), WireError> {
+    let path = format!("/v1/users/{user_id}");
+    let headers = sign_request(device_keys, "DELETE", &path, b"");
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| WireError::Transport(e.to_string()))?;
+    let resp = client
+        .delete(format!("{}{path}", normalize_base_url(relay_url)))
+        .header("X-Device-Id", &headers.device_id)
+        .header("X-Timestamp", &headers.timestamp)
+        .header("X-Nonce", &headers.nonce)
+        .header("X-Sig", &headers.signature)
+        .send()
+        .map_err(|e| WireError::Transport(e.to_string()))?;
+    if resp.status().is_success() {
+        return Ok(());
+    }
+    Err(extract_wire_error(resp))
+}
+
 /// `GET /v1/account/email-status` — fetch the email address and verification
 /// status for this account.
 pub fn email_status(relay_url: &str, device_keys: &DeviceKeys) -> Result<EmailStatus, WireError> {
@@ -86,6 +117,40 @@ mod tests {
     use super::*;
     use crate::sync::keys::generate_device_keys;
     use httpmock::prelude::*;
+
+    #[test]
+    fn delete_account_sends_a_signed_delete_to_the_users_own_path() {
+        let server = MockServer::start();
+        let dk = generate_device_keys();
+        let m = server.mock(|when, then| {
+            when.method(DELETE)
+                .path("/v1/users/u-1")
+                .header_exists("X-Device-Id")
+                .header_exists("X-Sig");
+            then.status(200).json_body(serde_json::json!({ "deleted": true }));
+        });
+        delete_account(&server.base_url(), &dk, "u-1").unwrap();
+        m.assert();
+    }
+
+    #[test]
+    fn delete_account_on_a_single_user_relay_is_endpoint_disabled() {
+        let server = MockServer::start();
+        let dk = generate_device_keys();
+        server.mock(|when, then| {
+            when.method(DELETE).path("/v1/users/u-1");
+            then.status(403).json_body(serde_json::json!({
+                "error": { "code": "endpoint_disabled", "message": "" }
+            }));
+        });
+        match delete_account(&server.base_url(), &dk, "u-1").unwrap_err() {
+            WireError::Wire { status, body } => {
+                assert_eq!(status, 403);
+                assert_eq!(body.code, "endpoint_disabled");
+            }
+            other => panic!("expected Wire(403), got {other:?}"),
+        }
+    }
 
     #[test]
     fn set_email_returns_ok_on_202() {

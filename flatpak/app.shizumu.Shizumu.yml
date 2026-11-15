@@ -164,11 +164,11 @@ modules:
       # under flathub at the next release.
       - type: git
         url: https://github.com/shizumu-app/shizumu.git
-        tag: v0.8.1
-        commit: 6f2863654026b0515a97a07cdfacc7c6627da5f4
-        x-checker-data:
-          type: git
-          tag-pattern: '^v([\d.]+)$'
+        tag: v0.8.2
+        commit: 76071e6376d291d8b455a780c6a6a771164f4de7
+        # No x-checker-data: the tag pipeline's flathub-pr job opens the
+        # update PR itself (scripts/flathub-pr.sh), and flathub's checker
+        # would open a second one for the same tag.
       # OpenSSL's C source, which nothing else brings in.
       #
       # rusqlite pulls bundled-sqlcipher-vendored-openssl, and this repo

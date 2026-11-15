@@ -90,9 +90,11 @@
   import Note from "./ui/Note.svelte";
   import Empty from "../lib/ui/Empty.svelte";
   import {
+    DELETE_ACCOUNT,
     DISCONNECT,
     SET_UP_SYNC,
     deviceRows,
+    deleteAccountRowShows,
     disconnectRowShows,
     pairRowLabel,
     pairSide,
@@ -113,6 +115,7 @@
     onSetup?: (() => void) | null,
     onEnabled?: ((enabled: boolean) => void) | null,
     onDisconnect?: (() => void) | null,
+    onDeleteAccount?: (() => void) | null,
   }} */
   let {
     status = null,
@@ -125,6 +128,7 @@
     onSetup = null,
     onEnabled = null,
     onDisconnect = null,
+    onDeleteAccount = null,
   } = $props();
 
   const state = $derived(syncStateLabel(status));
@@ -134,6 +138,7 @@
   const offersSetup = $derived(setupRowShows({ status, pairPhase }));
   const offersToggle = $derived(syncToggleShows(status));
   const offersDisconnect = $derived(disconnectRowShows(status));
+  const offersDelete = $derived(deleteAccountRowShows(status));
 </script>
 
 <Screen>
@@ -201,6 +206,16 @@
         destructive={true}
         onSelect={onDisconnect ? () => onDisconnect() : null}
       />
+      {#if offersDelete}
+        <!-- App Store 5.1.1(v). Last, after disconnect: disconnect forgets
+             the account here, this deletes it on the relay. -->
+        <Row
+          label={DELETE_ACCOUNT}
+          kind="destructive"
+          destructive={true}
+          onSelect={onDeleteAccount ? () => onDeleteAccount() : null}
+        />
+      {/if}
     </RowGroup>
   {/if}
 </Screen>

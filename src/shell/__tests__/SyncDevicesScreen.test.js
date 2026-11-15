@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { render, cleanupAll } from "../../lib/ui/test-helper.js";
 import SyncDevicesScreen from "../SyncDevicesScreen.svelte";
-import { DISCONNECT, SET_UP_SYNC, THIS_DEVICE, pairRowLabel } from "../sync-model.js";
+import { DELETE_ACCOUNT, DISCONNECT, SET_UP_SYNC, THIS_DEVICE, pairRowLabel } from "../sync-model.js";
 
 afterEach(cleanupAll);
 
@@ -234,5 +234,18 @@ describe("SyncDevicesScreen", () => {
     // mounts screens with no host — this is where that shape is reached.
     const { target } = mount({ status: ON, onPair: null, onBack: null });
     expect(target.querySelectorAll("button").length).toBe(0);
+  });
+
+  it("offers delete account last, on the hosted relay, and hands it to the host", () => {
+    const onDeleteAccount = vi.fn();
+    const hosted = { ...ON, relay_url: "https://relay.shizumu.app" };
+    const { target } = mount({ status: hosted, onDeleteAccount });
+    expect(rowLabels(target).slice(-2)).toEqual([DISCONNECT, DELETE_ACCOUNT]);
+    const row = rowFor(target, DELETE_ACCOUNT);
+    expect(row.dataset.destructive).toBe("true");
+    row.click();
+    expect(onDeleteAccount).toHaveBeenCalledOnce();
+    // ON carries no hosted relay url: a self-hosted account offers no delete.
+    expect(rowFor(mount({ status: ON }).target, DELETE_ACCOUNT)).toBeUndefined();
   });
 });

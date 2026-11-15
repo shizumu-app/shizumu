@@ -58,7 +58,7 @@ describe("swipeIntent", () => {
   });
 
   it("keyboard open suppresses every swipe", () => {
-    expect(swipeIntent({ edge: "right", space: "page", navDepth: 0, atLastPage: true, keyboardOpen: true })).toBe(null);
-    expect(swipeIntent({ edge: "left", space: "page", navDepth: 0, keyboardOpen: true })).toBe(null);
+    expect(swipeIntent({ edge: "right", space: "page", navDepth: 0, atLastPage: true, typing: true })).toBe(null);
+    expect(swipeIntent({ edge: "left", space: "page", navDepth: 0, typing: true })).toBe(null);
   });
 });

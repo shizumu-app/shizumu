@@ -1205,15 +1205,35 @@ describe("visibleBandHeight", () => {
     })).toBe(832);
   });
 
-  it("control: a publisher that lies about intrusion is believed", () => {
-    // NOT A WISH, A BOUNDARY. There is deliberately no guard left here, so a
-    // reported intrusion that the window does not actually have is subtracted
-    // — 522 - 310. That is the old bug's arithmetic, and it is written down
-    // rather than defended against because the defence was the bug: every
-    // condition available on this side distinguishes the wrong pair of
-    // shapes, and the only place that knows whether a window was moved is the
-    // activity that owns it. If this number is ever wrong again, the fix is in
-    // the Kotlin, and this assertion is the pointer to that.
+  it("does not subtract a reported IME from a window that already lost it (issue #9)", () => {
+    // A user's phone on the 0.8.2 release APK (github issue #9, 2026-11-13):
+    // with the keyboard up the frame ended a quarter of the way up the
+    // screen. The activity reported the IME's height even though the window
+    // had already been moved out of its way, so 522 - 310 = 212. Their own
+    // build was fine: without the patch scripts there is no native number
+    // and the shrink is measured instead.
+    //
+    // The guard tried before compared the two viewports to each other, which
+    // agree under resizes-content. This compares the window NOW with the
+    // window keyboard-down: one that has already lost about the keyboard's
+    // height was moved, and its viewport is the band.
+    expect(visibleBandHeight({
+      innerHeight: 522, vvHeight: 522, native: { visible: true, heightPx: 310 }, keyboardDownHeight: 832,
+    })).toBe(522);
+    // The A16 shape is untouched: its window keeps the keyboard-down height.
+    expect(visibleBandHeight({
+      innerHeight: 832, vvHeight: 832, native: { visible: true, heightPx: 310 }, keyboardDownHeight: 832,
+    })).toBe(522);
+    // Mid-animation, the window has lost less than half the keyboard: not
+    // yet moved, so the reported height still counts.
+    expect(visibleBandHeight({
+      innerHeight: 760, vvHeight: 760, native: { visible: true, heightPx: 310 }, keyboardDownHeight: 832,
+    })).toBe(450);
+  });
+
+  it("control: with no keyboard-down height known, the reported IME is believed", () => {
+    // Before the first keyboard-down measure there is nothing to compare
+    // with, and the activity's number is the only fact available.
     expect(visibleBandHeight({
       innerHeight: 522, vvHeight: 522, native: { visible: true, heightPx: 310 },
     })).toBe(212);
@@ -1259,6 +1279,21 @@ describe("the A16's shape reaches the document", () => {
     win.__nativeKeyboard({ visible: false, heightPx: 0 });
     expect(css("--app-height")).toBe("832px");
     expect(css("--kb-overlay")).toBe("0px");
+    release();
+  });
+
+  it("issue #9: a window moved out of the keyboard keeps its own height", () => {
+    // The 0.8.2 release APK on a user's phone: the window was resized for
+    // the keyboard AND the activity reported the keyboard's height. The
+    // frame came out 212px, ending a quarter of the way up the screen.
+    const { win, get: css } = fakeWindow({ visual: 832, inner: 832 });
+    win.document.activeElement = { tagName: "INPUT" };
+    const release = startKeyboardState(win);
+    win.__nativeKeyboard({ visible: false, heightPx: 0 });
+    win.innerHeight = 522;
+    win.visualViewport.height = 522;
+    win.__nativeKeyboard({ visible: true, heightPx: 310 });
+    expect(css("--app-height")).toBe("522px");
     release();
   });
 

@@ -2113,6 +2113,7 @@
   export function flushPendingSave() { return core?.flushPendingSave(); }
   export function getWordCount() { return core?.getWordCount() ?? 0; }
   export function appendNodesToDoc(nodes) { return core?.appendNodesToDoc(nodes); }
+  export function attachFromPath(path) { return core?.attachFromPath(path); }
   export function getDayMarkers() { return core?.getDayMarkers() ?? []; }
   export function scrollToDate(date) { return core?.scrollToDate(date); }
   export function stampDayMarker(date, whatMatters) { return core?.stampDayMarker(date, whatMatters); }

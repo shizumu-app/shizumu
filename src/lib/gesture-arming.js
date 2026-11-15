@@ -8,8 +8,12 @@
 // the soft keyboard being up means the user is typing, and a flick that
 // lands on the editor mid-keystroke (e.g. a fast return-key drag) must
 // never be read as swipe-to-memory.
-export function gestureArmed({ overlayOpen, scrollAtBoundary, keyboardOpen = false }) {
-  return !overlayOpen && !keyboardOpen && !!scrollAtBoundary;
+//
+// Since 0.8.3 the third gate is `typing`, a focus fact (text-focus.js),
+// not the keyboard store: on a device whose viewport froze at the
+// keyboard-up height, `keyboardOpen` stayed true and the flick never armed.
+export function gestureArmed({ overlayOpen, scrollAtBoundary, typing = false }) {
+  return !overlayOpen && !typing && !!scrollAtBoundary;
 }
 
 export function atScrollBoundary(el, direction) {

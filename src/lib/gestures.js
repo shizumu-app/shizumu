@@ -203,7 +203,7 @@ export function verticalFlick(node, params = {}) {
     // old always-armed behavior.
     armed = gestureArmed({
       overlayOpen: typeof opts.overlayOpen === "function" ? opts.overlayOpen() : false,
-      keyboardOpen: typeof opts.keyboardOpen === "function" ? opts.keyboardOpen() : false,
+      typing: typeof opts.typing === "function" ? opts.typing() : false,
       scrollAtBoundary: atScrollBoundary(
         typeof opts.scrollEl === "function" ? opts.scrollEl() : null,
         "up",

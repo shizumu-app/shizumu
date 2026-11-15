@@ -53,6 +53,8 @@
     lineages?: any[],
     canPutOnPage?: boolean,
     onMove?: (target: string|null) => void,
+    onStatus?: (status: string) => void,
+    onCopyLink?: () => void,
   }} */
   let {
     pin,
@@ -84,6 +86,8 @@
     lineages = [],
     canPutOnPage = true,
     onMove,
+    onStatus,
+    onCopyLink,
   } = $props();
 
   let rawKind = $derived(pinKind(eff));
@@ -175,7 +179,7 @@
   }
 
   // ── panel layout: worded actions, ⋯ menu, unpin asks first ────────────
-  let actions = $derived(pinRowActions(pin, { lineages, title: displayTitle, canPutOnPage, canRename: !!onRename }));
+  let actions = $derived(pinRowActions(pin, { lineages, title: displayTitle, canPutOnPage, canRename: !!onRename, canChangeStatus: !!onStatus, canCopyLink: !!onCopyLink }));
   let menuOpen = $state(false);
   let confirming = $state(/** @type {any} */ (null));
   let moreBtn = $state(/** @type {HTMLButtonElement|null} */ (null));
@@ -203,6 +207,8 @@
     if (a.id === "carry") onCarryForward?.();
     else if (a.id === "rename") startRename();
     else if (a.id === "move") onMove ? onMove(a.target) : onScopeAction?.({ target: a.target, label: a.label });
+    else if (a.id === "close" || a.id === "reopen") onStatus?.(a.status);
+    else if (a.id === "copy-link") onCopyLink?.();
   }
   function confirmUnpin() {
     closeMenu({ refocus: false });

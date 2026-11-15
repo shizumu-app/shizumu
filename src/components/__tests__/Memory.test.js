@@ -6,6 +6,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { tick } from "svelte";
 import { render, cleanupAll } from "../../lib/ui/test-helper.js";
+import { getLocalDateStr } from "../../lib/utils.js";
 
 vi.mock("../../lib/api.js", () => ({
   getThread: vi.fn(() => Promise.resolve([])),
@@ -68,7 +69,9 @@ describe("Memory", () => {
     await settle();
     expect(target.textContent).not.toContain("written on the phone");
 
-    api.getThread.mockResolvedValue([{ id: "p2", date: "2026-10-14", page_number: 2,
+    // Dated today: memory opens on "this month", and a literal date went
+    // red the day the month turned (2026-11-01), with nothing changed.
+    api.getThread.mockResolvedValue([{ id: "p2", date: getLocalDateStr(), page_number: 2,
       what_matters_now: "written on the phone", preview_lines: [], content_json: null, lineage_id: null }]);
     expect(events.handlers["sync-pulled"]).toBeTypeOf("function");
     events.handlers["sync-pulled"]();

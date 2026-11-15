@@ -1254,6 +1254,27 @@ export async function setCloseToTray(enabled) {
   return call("set_close_to_tray", { enabled });
 }
 
+// 0.8.3 desktop integration (src-tauri/src/desktop.rs).
+/** The launch actions waiting for the page (flags, links, files), once. */
+export async function takeDesktopActions() {
+  return call("take_desktop_actions");
+}
+/** { value: "super+shift+w" | "off" | …, reason: string | null } */
+export async function getGlobalShortcut() {
+  return call("get_global_shortcut");
+}
+/** Change the shortcut, or "off". Rejects with the reason when the system
+ *  refuses the keys; the old shortcut is kept. */
+export async function setGlobalShortcut(accel) {
+  return call("set_global_shortcut", { accel });
+}
+export async function getStartAtLogin() {
+  return call("get_start_at_login");
+}
+export async function setStartAtLogin(enabled) {
+  return call("set_start_at_login", { enabled });
+}
+
 export async function deleteAllData() {
   return call("delete_all_data");
 }
@@ -1763,6 +1784,13 @@ export async function revokeDevice(deviceId) {
 /// re-enroll later (same or different phrase).
 export async function syncReset() {
   return call("sync_reset");
+}
+
+/// Delete this account on the relay (every device, op, attachment and the
+/// email), then clear this device's sync state. Local writing stays. Rejects
+/// with "endpoint_disabled" on a self-hosted relay. App Store rule 5.1.1(v).
+export async function syncDeleteAccount() {
+  return call("sync_delete_account");
 }
 
 /// Storage quota readout for the current user. Returns

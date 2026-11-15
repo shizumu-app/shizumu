@@ -14,6 +14,7 @@ import {
   memoryPages,
   memoryPins,
   mergePinRows,
+  withReachedPages,
   pageRowLabel,
   searchRowShowing,
   yesterdayOf,
@@ -531,5 +532,21 @@ describe("memory-model — the pins mode, grouped by trail", () => {
     expect(groups.map((g) => g.label)).toEqual(["the book", "the book"]);
     expect(groups.map((g) => g.id)).toEqual(["L1", "L3"]);
     expect(new Set(groups.map((g) => g.id)).size).toBe(groups.length);
+  });
+});
+
+describe("withReachedPages", () => {
+  it("adds the pages a search or a picked day reached to the capped list, each once, the list's first", () => {
+    const list = [{ id: "a" }, { id: "b" }];
+    const merged = withReachedPages(list, [{ id: "b", what_matters_now: "newer copy" }, { id: "old" }], [{ id: "day" }, { id: "old" }]);
+    expect(merged.map((r) => r.id)).toEqual(["a", "b", "old", "day"]);
+    // The list's own row wins: it is the one the thread read last.
+    expect(merged[1]).toBe(list[1]);
+  });
+
+  it("is the list itself when nothing was reached", () => {
+    const list = [{ id: "a" }];
+    expect(withReachedPages(list)).toEqual(list);
+    expect(withReachedPages(list, null, [])).toEqual(list);
   });
 });

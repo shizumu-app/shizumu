@@ -61,15 +61,23 @@ describe("FocusRail", () => {
     expect(onNew).toHaveBeenCalledTimes(1);
   });
 
-  it("hides + when the rail is not today's", () => {
+  it("shows + on an earlier day's rail too, and calls onNew", () => {
+    // Story S3 claim 107: standing on an earlier page she starts a new page
+    // from there, and it is made on today (Page.svelte handleRailNew, from
+    // any day). The + used to be today's only, so on a wide laptop window an
+    // earlier page offered no way to start a page at all.
+    const onNew = vi.fn();
     const { target } = render(FocusRail, {
       focuses: [focus("f1")],
       currentId: "f1",
       onSelect: vi.fn(),
-      onNew: vi.fn(),
+      onNew,
       isToday: false,
     });
-    expect(addButton(target)).toBeUndefined();
+    const add = addButton(target);
+    expect(add).toBeTruthy();
+    add.click();
+    expect(onNew).toHaveBeenCalledTimes(1);
   });
 
   it("requires two taps to delete a focus", async () => {

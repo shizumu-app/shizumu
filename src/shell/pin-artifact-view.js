@@ -57,6 +57,7 @@ import { migrateListSchema } from "../lib/extensions/migrate-list-schema.js";
 import { migrateQASchema } from "../lib/extensions/migrate-qa-schema.js";
 import { migrateRecipeSchema } from "../lib/extensions/migrate-recipe-schema.js";
 import { pinKind } from "../lib/pin-display.js";
+import { pinStatusAction } from "../lib/pin-row-actions.js";
 
 /** Mirrors pin-draft.js's copy of pin-display.js's private
  *  `looksLikeJSON`, and for the same reason it was copied there: it is a
@@ -278,6 +279,10 @@ export function pinArtifactRows(pin, { trail = null } = {}) {
       kind: "action",
     });
   }
+  // Claim 25: the pin's own screen closes it, in the desktop's words
+  // (pinStatusAction decides which, and never for an orphan).
+  const status = pinStatusAction(pin);
+  if (status) rows.push({ id: status.id, label: status.label, kind: "action" });
   rows.push({ id: "unpin", label: "unpin", kind: "action" });
   return rows;
 }

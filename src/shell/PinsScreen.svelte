@@ -262,7 +262,7 @@
     {#each model.sections as section (section.key)}
       <RowGroup eyebrow={section.label}>
         {#each section.pins as item (item.pin.id)}
-          <div class="pins-row" data-pin-status={item.pin.status ?? "open"}>
+          <div class="pins-row" data-pin-id={item.pin.id} data-pin-status={item.pin.status ?? "open"}>
             <Row
               label={pinRowLabel(item.pin)}
               detail={item.detail ?? ""}

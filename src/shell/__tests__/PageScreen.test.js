@@ -314,6 +314,38 @@ describe("PageScreen canvas", () => {
     expect(open.target.querySelector(".ps-refusal")).toBeNull();
   });
 
+  it("an earlier page says it is read only and offers both ways on (story S3, claim 100)", async () => {
+    // A pin's "open the page it came from" lands here on an earlier day;
+    // the owner asked that the writer can see at once what the page allows
+    // and do something about it.
+    const onEarlierChoice = vi.fn();
+    const { target } = render(PageScreen, {
+      dateLabel: "20 aug", todayDateStr: "2026-08-30",
+      page: pageRow({ is_open: true, date: "2026-08-20" }),
+      onEarlierChoice,
+    });
+    await settle();
+    const line = target.querySelector(".ps-refusal");
+    expect(line.querySelector(".ps-refusal-text").textContent.trim()).toBe("an earlier day — read only.");
+    const choices = [...line.querySelectorAll("[data-button-id]")];
+    expect(choices.map((b) => b.textContent.trim())).toEqual(["write today", "edit earlier pages"]);
+    choices[1].click();
+    expect(onEarlierChoice).toHaveBeenCalledExactlyOnceWith("allow");
+    expect(target.querySelector(".ProseMirror").getAttribute("contenteditable")).toBe("false");
+  });
+
+  it("with edit earlier pages on, the same page takes writing and says which day (claims 101, 104)", async () => {
+    const { target } = render(PageScreen, {
+      dateLabel: "20 aug", todayDateStr: "2026-08-30",
+      page: pageRow({ is_open: true, date: "2026-08-20" }),
+      allowEarlierEdits: true,
+      onEarlierChoice: vi.fn(),
+    });
+    await settle();
+    expect(target.querySelector(".ps-refusal-text").textContent.trim()).toBe("editing 20 aug");
+    expect(target.querySelector(".ProseMirror").getAttribute("contenteditable")).toBe("true");
+  });
+
   it("hands the page's lineage to the editor", async () => {
     // The core loads its pin cache per lineage, so the argument getPins is
     // called with is the only observable proof that lineage_id reached the

@@ -490,3 +490,21 @@ describe("searchDateFilter", () => {
     expect(searchDateFilter(month, { searching: false, chosen: false })).toBe(month);
   });
 });
+
+describe("withDayPages", () => {
+  it("adds a picked day's pages the loaded hundred did not hold, each once", async () => {
+    const { withDayPages, applyDateFilter } = await import("./memory-filters.js");
+    const loaded = [{ id: "a", date: "2026-11-12" }];
+    const day = [{ id: "mon", date: "2026-11-02" }, { id: "a", date: "2026-11-12" }];
+    const pool = withDayPages(loaded, day);
+    expect(pool.map((p) => p.id)).toEqual(["a", "mon"]);
+    // The day's filter then has the page to show, which it never had.
+    expect(applyDateFilter(pool, { kind: "specific", date: "2026-11-02" }, "2026-11-14").map((p) => p.id)).toEqual(["mon"]);
+    expect(applyDateFilter(loaded, { kind: "specific", date: "2026-11-02" }, "2026-11-14")).toEqual([]);
+  });
+  it("is the loaded list when no day is picked", async () => {
+    const { withDayPages } = await import("./memory-filters.js");
+    const loaded = [{ id: "a" }];
+    expect(withDayPages(loaded, null)).toBe(loaded);
+  });
+});

@@ -19,12 +19,8 @@ impl ShizumuDbusService {
     }
 
     async fn new_page(&self) -> zbus::fdo::Result<()> {
-        if let Some(window) = self.app_handle.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-            let _ = window.eval("window.__shizumu_new_page?.()");
-        }
+        // One path for every "new page" (desktop.rs's queue).
+        crate::desktop::perform(&self.app_handle, vec![crate::cli::Action::NewPage]);
         Ok(())
     }
 

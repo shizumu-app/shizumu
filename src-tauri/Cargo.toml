@@ -1,6 +1,6 @@
 [package]
 name = "shizumu"
-version = "0.8.2"
+version = "0.8.3"
 description = "write to think. pin what matters. the rest sinks."
 authors = []
 license = "Apache-2.0"
@@ -106,6 +106,14 @@ tempfile = "3"
 # key file stays and wins (src/key_mirror.rs), and Flatpak never calls it.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 tauri-plugin-global-shortcut = "2"
+# 0.8.3 desktop integration: one running copy that takes a second launch's
+# arguments (single-instance, with deep-link so a clicked shizumu:// link on
+# Linux and Windows reaches it), the window where it was left, and start at
+# login. Desktop-only, like the shortcut.
+tauri-plugin-single-instance = "~2.4.5"
+tauri-plugin-deep-link = "~2.4.10"
+tauri-plugin-window-state = "~2.4.1"
+tauri-plugin-autostart = "~2.5.1"
 
 # Android share sheet (attachment_open): reaching the running Activity to
 # call the Kotlin `shareFile` method `scripts/patch-android-share.py`
@@ -139,3 +147,13 @@ path = "src/bin/cli.rs"
 [[bin]]
 name = "op_log_audit"
 path = "src/bin/op_log_audit.rs"
+
+# The loom rig's earlier-day page writer (story S3). Only with --features rig,
+# so no release build carries it.
+[[bin]]
+name = "rig_page"
+path = "src/bin/rig_page.rs"
+required-features = ["rig"]
+
+[features]
+rig = []

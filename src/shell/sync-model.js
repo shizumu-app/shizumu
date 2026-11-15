@@ -80,6 +80,8 @@
 // row every other device's list will read.
 
 import { deviceStaleness } from "../lib/device-staleness.js";
+// The hosted relay, the one this phone can delete an account on.
+import { HOSTED_RELAY_URL } from "./sync-setup-model.js";
 
 /** What a device row with no label of its own is called. The desktop's
  *  own word, so one account does not read two ways across two trees. */
@@ -259,6 +261,50 @@ const DISCONNECT_NOTES = Object.freeze({
   revoked:
     "your writing stays on this phone. this clears the account it was removed from. set up sync again and everything here is sent again.",
 });
+
+export const DELETE_ACCOUNT = "delete account";
+
+const trimSlash = (u) => String(u ?? "").replace(/\/+$/, "");
+
+/**
+ * May the sync screen offer `delete account`.
+ *
+ * App Store rule 5.1.1(v): an app that creates an account must delete it,
+ * in the app. `sync_delete_account` signs `DELETE /v1/users/<uid>` with
+ * this phone's key, so it needs an account (`configured`) the phone is
+ * still on (not `revoked`: the relay refuses a removed device), on the
+ * hosted relay: a self-hosted relay belongs to whoever runs it, and the
+ * relay answers `endpoint_disabled` there.
+ *
+ * @param {{configured?: boolean, revoked?: boolean, relay_url?: string|null}|null} [status]
+ * @returns {boolean}
+ */
+export function deleteAccountRowShows(status) {
+  if (!status?.configured || status.revoked) return false;
+  return Boolean(HOSTED_RELAY_URL) && trimSlash(status.relay_url) === trimSlash(HOSTED_RELAY_URL);
+}
+
+const DELETE_ACCOUNT_NOTES = Object.freeze({
+  ask:
+    "this deletes the account on the relay, with every device on it and everything it holds there. it cannot be undone. your writing stays on this phone, and your other devices stop syncing. a paid plan is billed by its provider: cancel it from your receipt.",
+  failed:
+    "the relay could not be reached, so nothing was deleted. try again when this phone is online.",
+});
+
+/**
+ * What the delete sheet says, and its two rows: `stay` first and the
+ * destructive row last, disconnectSheet's order.
+ *
+ * @param {{failed?: boolean}} [opts]
+ * @returns {{ note: string, stay: string, confirm: string }}
+ */
+export function deleteAccountSheet({ failed = false } = {}) {
+  return {
+    note: failed ? DELETE_ACCOUNT_NOTES.failed : DELETE_ACCOUNT_NOTES.ask,
+    stay: "keep the account",
+    confirm: "delete the account",
+  };
+}
 
 /** The sheet's cancel, said as what it keeps. Neutral, so it is true of
  *  a live account and a revoked one alike. */
@@ -484,6 +530,10 @@ export function everySyncString() {
     DISCONNECT_STAY,
     DISCONNECT_CONFIRM,
     ...Object.values(DISCONNECT_NOTES),
+    DELETE_ACCOUNT,
+    ...Object.values(DELETE_ACCOUNT_NOTES),
+    "keep the account",
+    "delete the account",
     PAIR_FAILED,
     pairRowLabel("show"),
     pairRowLabel("join"),

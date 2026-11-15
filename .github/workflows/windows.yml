@@ -1,0 +1,245 @@
+# Windows installer: build, sign with SSL.com eSigner, smoke, upload (0.8.3).
+#
+# Until 0.8.3 Windows built on a self-hosted GitLab runner (build-windows in
+# .gitlab-ci.yml), and with that machine offline Windows stayed on 0.8.0 for
+# two releases. This builds the same NSIS installer on GitHub's free hosted
+# Windows runners, from the public mirror's v* tag that strip-and-push makes,
+# signs it exactly as build-windows did, and puts it in the GitLab package
+# registry where the pages job looks for it.
+#
+# SECRETS (Settings -> Secrets and variables -> Actions):
+#   ESIGNER_USERNAME, ESIGNER_PASSWORD, ESIGNER_CREDENTIAL_ID,
+#   ESIGNER_TOTP_SECRET          the SSL.com eSigner account, as on GitLab
+#   GITLAB_PROJECT_ID, GITLAB_DEPLOY_TOKEN_USER, GITLAB_DEPLOY_TOKEN
+#                                upload (write_package_registry only)
+#   GITLAB_PAGES_TRIGGER         the site rebuild after the upload
+#
+# Nothing here echoes a secret, and no step runs with `set -x` or its
+# PowerShell equivalent. GitHub masks registered secrets in logs; the first
+# run is read by the owner before the tag trigger is trusted.
+
+name: windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      upload:
+        description: >-
+          Upload the signed installer to the GitLab package registry and
+          rebuild the site. Off = build, sign, smoke and keep it as a
+          workflow artifact only.
+        required: false
+        default: false
+        type: boolean
+      require_release:
+        description: >-
+          Refuse to upload unless this version's android bundle is already in
+          the registry (the tag pipeline has run). macos.yml says why.
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'shizumu-app/shizumu-mobile-shell' ||
+      github.repository == 'shizumu-app/shizumu'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      UPLOAD: ${{ github.event_name == 'push' || inputs.upload }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the secrets are set
+        shell: bash
+        env:
+          HAS_U: ${{ secrets.ESIGNER_USERNAME != '' }}
+          HAS_P: ${{ secrets.ESIGNER_PASSWORD != '' }}
+          HAS_C: ${{ secrets.ESIGNER_CREDENTIAL_ID != '' }}
+          HAS_T: ${{ secrets.ESIGNER_TOTP_SECRET != '' }}
+          HAS_GL_PROJECT: ${{ secrets.GITLAB_PROJECT_ID != '' }}
+          HAS_GL_USER: ${{ secrets.GITLAB_DEPLOY_TOKEN_USER != '' }}
+          HAS_GL_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          missing=""
+          check() { printf '  %-28s %s\n' "$1" "$2"; [ "$2" = "true" ] || missing="$missing $1"; }
+          echo "signing:"
+          check ESIGNER_USERNAME "$HAS_U"
+          check ESIGNER_PASSWORD "$HAS_P"
+          check ESIGNER_CREDENTIAL_ID "$HAS_C"
+          check ESIGNER_TOTP_SECRET "$HAS_T"
+          if [ "$UPLOAD" = "true" ]; then
+            echo "upload to the GitLab package registry:"
+            check GITLAB_PROJECT_ID "$HAS_GL_PROJECT"
+            check GITLAB_DEPLOY_TOKEN_USER "$HAS_GL_USER"
+            check GITLAB_DEPLOY_TOKEN "$HAS_GL_TOKEN"
+          fi
+          if [ -n "$missing" ]; then echo "::error::missing repository secrets:$missing"; exit 1; fi
+          echo "all required secrets are set"
+
+      - name: Settle the version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          echo "building $V"
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: windows-x64
+          cache-on-failure: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Build the installer (tauri, NSIS)
+        shell: pwsh
+        run: |
+          cargo build --release --bin shizumu-cli --manifest-path src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item src-tauri/target/release/shizumu-cli.exe src-tauri/resources/shizumu-cli.exe
+          npx tauri build --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Sign with SSL.com eSigner
+        shell: pwsh
+        env:
+          ESIGNER_USERNAME: ${{ secrets.ESIGNER_USERNAME }}
+          ESIGNER_PASSWORD: ${{ secrets.ESIGNER_PASSWORD }}
+          ESIGNER_CREDENTIAL_ID: ${{ secrets.ESIGNER_CREDENTIAL_ID }}
+          ESIGNER_TOTP_SECRET: ${{ secrets.ESIGNER_TOTP_SECRET }}
+        run: |
+          $CstDir = "$env:RUNNER_TEMP\CodeSignTool"
+          Invoke-WebRequest -Uri "https://www.ssl.com/download/codesigntool-for-windows/" -OutFile "$env:RUNNER_TEMP\CodeSignTool.zip"
+          Expand-Archive "$env:RUNNER_TEMP\CodeSignTool.zip" -DestinationPath $CstDir -Force
+          $jar = Get-ChildItem $CstDir -Recurse -Filter "code_sign_tool*.jar" | Select-Object -First 1
+          if (-not $jar) { Write-Host "ERROR: CodeSignTool jar not found"; exit 1 }
+          # CodeSignTool reads its conf/ beside the jar's folder.
+          $env:CODE_SIGN_TOOL_PATH = if ($jar.Directory.Name -eq "jar") { $jar.Directory.Parent.FullName } else { $jar.Directory.FullName }
+          foreach ($f in (Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe)) {
+            & java -jar "$($jar.FullName)" sign -username="$env:ESIGNER_USERNAME" -password="$env:ESIGNER_PASSWORD" `
+              -totp_secret="$env:ESIGNER_TOTP_SECRET" -credential_id="$env:ESIGNER_CREDENTIAL_ID" `
+              -input_file_path="$($f.FullName)" -override
+            if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: eSigner signing failed for $($f.Name)"; exit 1 }
+          }
+          Write-Host "signed with SSL.com eSigner"
+
+      - name: Verify the signature
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $setup = "src-tauri/target/release/bundle/nsis/shizumu_${env:VERSION}_x64-setup.exe"
+          if (-not (Test-Path $setup)) { Write-Host "ERROR: $setup was not built"; Get-ChildItem src-tauri/target/release/bundle/nsis; exit 1 }
+          $sig = Get-AuthenticodeSignature $setup
+          Write-Host "signature status: $($sig.Status)"
+          if ($sig.Status -ne "Valid") { Write-Host "ERROR: the installer is not validly signed"; exit 1 }
+
+      - name: Smoke test - install silently and launch for 20 seconds
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $setup = "src-tauri/target/release/bundle/nsis/shizumu_${env:VERSION}_x64-setup.exe"
+          $p = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Host "ERROR: the installer exited $($p.ExitCode)"; exit 1 }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\shizumu", "$env:ProgramFiles\shizumu" -Filter shizumu.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { Write-Host "ERROR: shizumu.exe not found after install"; exit 1 }
+          Write-Host "installed: $($exe.FullName)"
+          $app = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 20
+          if ($app.HasExited) { Write-Host "ERROR: shizumu exited within 20 seconds (code $($app.ExitCode))"; exit 1 }
+          Stop-Process -Id $app.Id -Force
+          Write-Host "shizumu ran for 20 seconds"
+
+      - name: Keep the installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: shizumu-windows-${{ steps.version.outputs.version }}-run${{ github.run_number }}
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          retention-days: 7
+
+      - name: Upload the installer to the GitLab package registry
+        if: env.UPLOAD == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GL_API: ${{ vars.GITLAB_API_URL || 'https://gitlab.com/api/v4' }}
+          GL_PROJECT: ${{ secrets.GITLAB_PROJECT_ID }}
+          GL_USER: ${{ secrets.GITLAB_DEPLOY_TOKEN_USER }}
+          GL_TOKEN: ${{ secrets.GITLAB_DEPLOY_TOKEN }}
+          REQUIRE_RELEASE: ${{ github.event_name == 'push' || inputs.require_release }}
+        run: |
+          set -euo pipefail
+          NAME="shizumu_${VERSION}_x64-setup.exe"
+          FILE="src-tauri/target/release/bundle/nsis/$NAME"
+          PKG="$GL_API/projects/$GL_PROJECT/packages/generic/shizumu/$VERSION"
+          if [ "$REQUIRE_RELEASE" = "true" ]; then
+            found=no
+            for i in $(seq 1 40); do
+              if curl --silent --fail --location --user "$GL_USER:$GL_TOKEN" -o /dev/null "$PKG/app-universal-release.aab"; then found=yes; break; fi
+              echo "waiting for shizumu/$VERSION/app-universal-release.aab ($i/40)"; sleep 60
+            done
+            if [ "$found" != yes ]; then
+              echo "::error::the v$VERSION release is not in the registry yet; run the tag pipeline first"
+              exit 1
+            fi
+          fi
+          curl --silent --show-error --fail-with-body --location --user "$GL_USER:$GL_TOKEN" --upload-file "$FILE" "$PKG/$NAME"
+          echo
+          curl --silent --show-error --fail --location --user "$GL_USER:$GL_TOKEN" -o "$RUNNER_TEMP/readback.exe" "$PKG/$NAME"
+          A="$(sha256sum "$FILE" | cut -d' ' -f1)"; B="$(sha256sum "$RUNNER_TEMP/readback.exe" | cut -d' ' -f1)"
+          rm -f "$RUNNER_TEMP/readback.exe"
+          if [ "$A" != "$B" ]; then echo "::error::the registry returned different bytes for $NAME"; exit 1; fi
+          echo "uploaded and read back: shizumu/$VERSION/$NAME (sha256 $A)"
+
+  # The tag pipeline's pages job ran before this installer existed (macos.yml
+  # has the same job).
+  site:
+    needs: build
+    if: github.event_name == 'push' || inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger the site rebuild on GitLab
+        env:
+          GL_API: ${{ vars.GITLAB_API_URL || 'https://gitlab.com/api/v4' }}
+          GL_PROJECT: ${{ secrets.GITLAB_PROJECT_ID }}
+          TRIGGER: ${{ secrets.GITLAB_PAGES_TRIGGER }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TRIGGER" ]; then
+            echo "::warning::GITLAB_PAGES_TRIGGER is not set; the site lists the installer at the next main push"
+            exit 0
+          fi
+          curl --silent --show-error --fail-with-body -o /dev/null \
+            -F "token=$TRIGGER" -F "ref=main" \
+            "$GL_API/projects/$GL_PROJECT/trigger/pipeline"
+          echo "site rebuild triggered on main"

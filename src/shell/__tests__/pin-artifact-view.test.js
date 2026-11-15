@@ -194,6 +194,13 @@ describe("pinArtifactHeader", () => {
 describe("pinArtifactRows", () => {
   const ids = (pin) => pinArtifactRows(pin).map((r) => r.id);
 
+  it("closes an open pin and reopens a closed one, before unpin (claim 25)", () => {
+    // The phone's half of claim 25: the pin's own screen closes it.
+    expect(ids(note({ status: "closed" }))).toEqual(["source", "carry", "reopen", "unpin"]);
+    expect(pinArtifactRows(note({ status: "closed" })).find((r) => r.id === "reopen"))
+      .toEqual({ id: "reopen", label: "reopen", kind: "action" });
+  });
+
   it("offers the way back, the carry and the unpin, in that order", () => {
     // The facts that used to open this list — `from <trail>`, `source
     // removed`, the divergence — are the provenance line now
@@ -201,6 +208,7 @@ describe("pinArtifactRows", () => {
     expect(pinArtifactRows(note())).toEqual([
       { id: "source", label: "open the page it came from", kind: "push" },
       { id: "carry", label: "carry forward", kind: "action" },
+      { id: "close", label: "close", kind: "action" },
       { id: "unpin", label: "unpin", kind: "action" },
     ]);
   });
@@ -209,6 +217,7 @@ describe("pinArtifactRows", () => {
     expect(pinArtifactRows(note({ auto_insert: true })).map((r) => r.label)).toEqual([
       "open the page it came from",
       "stop carrying forward",
+      "close",
       "unpin",
     ]);
   });
@@ -225,12 +234,12 @@ describe("pinArtifactRows", () => {
   it("withholds carry forward from a pin with no trail", () => {
     // `so.lineage_id = ?1` — NULL never equals an id, so the flag on an
     // untrailed pin changes nothing the writer can observe.
-    expect(ids(note({ lineage_id: null }))).toEqual(["source", "unpin"]);
+    expect(ids(note({ lineage_id: null }))).toEqual(["source", "close", "unpin"]);
   });
 
   it("offers no way back for a pin that never recorded a source page", () => {
-    expect(ids(note({ source_page_id: null }))).toEqual(["carry", "unpin"]);
-    expect(ids(note({ source_page_id: "" }))).toEqual(["carry", "unpin"]);
+    expect(ids(note({ source_page_id: null }))).toEqual(["carry", "close", "unpin"]);
+    expect(ids(note({ source_page_id: "" }))).toEqual(["carry", "close", "unpin"]);
   });
 
   it("still offers the way back on a diverged pin", () => {
@@ -254,6 +263,7 @@ describe("pinArtifactRows", () => {
       { id: "source", label: "open the page it came from", kind: "push" },
       { id: "trail", label: "trail", value: "the book", kind: "choice" },
       { id: "carry", label: "carry forward", kind: "action" },
+      { id: "close", label: "close", kind: "action" },
       { id: "unpin", label: "unpin", kind: "action" },
     ]);
   });

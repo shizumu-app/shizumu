@@ -6408,6 +6408,52 @@ pub async fn sync_relay_health(relay_url: String) -> Result<serde_json::Value, S
     .map_err(|e| format!("blocking task panicked: {e}"))?
 }
 
+/// Delete this account on the relay, then forget it here.
+///
+/// `DELETE /v1/users/<uid>` removes every device, op, attachment and the
+/// account email on the relay. Only after the relay says so does this device
+/// run `sync_reset_inner`, so a failed call (offline, 5xx) leaves the phone
+/// still connected and the writer can try again. Local pages, trails and pins
+/// are never touched: deleting the account removes the synced copy, not the
+/// writing on this device. Other devices on the account find themselves
+/// unknown to the relay on their next call.
+///
+/// App Store rule 5.1.1(v): an app that creates an account must offer to
+/// delete it, in the app.
+#[tauri::command]
+pub async fn sync_delete_account(
+    db: State<'_, Db>,
+    worker_slot: State<'_, SyncWorkerSlot>,
+) -> Result<(), String> {
+    let db_inner = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (relay_url, user_id, device_keys) = {
+            let conn = db_inner.lock().map_err(|e| e.to_string())?;
+            let cfg = crate::sync::config::load(&conn).map_err(|e| e.to_string())?;
+            let dk = crate::sync::keys::load_device_keys(&conn)?
+                .ok_or_else(|| "device not configured".to_string())?;
+            let url = cfg.relay_url.ok_or_else(|| "relay_url not set".to_string())?;
+            let uid = cfg.user_id.ok_or_else(|| "not enrolled".to_string())?;
+            (url, uid, dk)
+        };
+        crate::sync::wire::account::delete_account(&relay_url, &device_keys, &user_id)
+            .map_err(|e| match &e {
+                crate::sync::wire::WireError::Wire { body, .. }
+                    if body.code == "endpoint_disabled" =>
+                {
+                    "endpoint_disabled".to_string()
+                }
+                _ => format!("delete failed: {e}"),
+            })?;
+        sync_reset_inner(&db_inner)
+    })
+    .await
+    .map_err(|e| format!("blocking task panicked: {e}"))??;
+    let mut slot = worker_slot.lock().map_err(|e| e.to_string())?;
+    *slot = None;
+    Ok(())
+}
+
 /// Disconnect from the relay, keep local writing intact. Clears all
 /// sync state but leaves pages/lineages/pins/op_log alone. User can
 /// re-enroll later (same or different phrase).

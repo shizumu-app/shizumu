@@ -12,9 +12,9 @@ describe("gestureArmed", () => {
     expect(gestureArmed({ overlayOpen: false, scrollAtBoundary: false })).toBe(false);
   });
   it("never arms while the soft keyboard is open, even at the scroll boundary with no overlay — a flick must not fire while typing", () => {
-    expect(gestureArmed({ overlayOpen: false, scrollAtBoundary: true, keyboardOpen: true })).toBe(false);
+    expect(gestureArmed({ overlayOpen: false, scrollAtBoundary: true, typing: true })).toBe(false);
   });
-  it("keyboardOpen absent defaults to false — unchanged behavior for callers that don't pass it", () => {
+  it("typing absent defaults to false — unchanged behavior for callers that don't pass it", () => {
     expect(gestureArmed({ overlayOpen: false, scrollAtBoundary: true })).toBe(true);
   });
 });

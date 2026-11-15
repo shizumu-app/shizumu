@@ -69,6 +69,9 @@ function focusLineText(target) {
 // PageScreen.test.js carries the same list.
 const api = vi.hoisted(() => ({
   getOrCreateToday: vi.fn(),
+  // Every day with a page (get_ground_data's writing_dates): the date
+  // sheet's grid marks these, not only the days its 60-page list reaches.
+  getGroundData: vi.fn(() => Promise.resolve({ writing_dates: [] })),
   // The backend's day. Null by default, which ShellApp reads as "no answer"
   // and falls back to the WebView's clock, so every fixture dated by
   // getLocalDateStr keeps meaning today.
@@ -108,6 +111,7 @@ const api = vi.hoisted(() => ({
   // resolving one would let a test pass on a re-read the app deliberately
   // never makes (it patches its own list instead).
   updatePinAutoInsert: vi.fn(() => Promise.resolve()),
+  updatePinStatus: vi.fn(() => Promise.resolve()),
   deletePin: vi.fn(() => Promise.resolve()),
   getSetting: vi.fn(() => Promise.resolve(null)),
   setSetting: vi.fn(() => Promise.resolve()),
@@ -167,6 +171,7 @@ const api = vi.hoisted(() => ({
   syncForcePull: vi.fn(() => Promise.resolve()),
   // Task 9g: the sync screen's `disconnect`, behind its confirmation sheet.
   syncReset: vi.fn(() => Promise.resolve()),
+  syncDeleteAccount: vi.fn(() => Promise.resolve()),
   // Task 9e: the phone manages trails from memory, and a pin's trail from
   // its screen — the laptop's four commands. The two that answer a row
   // answer it as the backend does, the whole lineage with the change in.
@@ -5009,6 +5014,37 @@ describe("ShellApp — the header's sheets", () => {
     expect(target.querySelector('[data-sheet="date"]')).toBeNull();
   });
 
+  it("opens a day older than the sheet's list, from the grid", async () => {
+    // The list is the 60 latest pages (DAY_FETCH). A writer who wrote 60
+    // pages since Monday found Monday drawn unmarked and inert on the grid,
+    // with a page on it (A16, 2026-11-12). The grid marks every day
+    // get_ground_data knows, and a day off the list opens through
+    // getFocusesForDate, as the laptop's date picker does.
+    api.getThread.mockResolvedValue([summary({ id: "y", date: getYesterdayStr() })]);
+    api.getGroundData.mockResolvedValue({ writing_dates: [LONG_AGO, getYesterdayStr()] });
+    api.getFocusesForDate.mockImplementation((d) =>
+      Promise.resolve(d === LONG_AGO ? [summary({ id: "old", date: LONG_AGO, page_number: 1 })] : []));
+    api.getPage.mockResolvedValue(withLines(pageRow({ id: "old", date: LONG_AGO, is_open: true })));
+    const { target } = render(ShellApp, { editing: true, keyboardOpen: true });
+    await settleWithEditor();
+
+    await openFromHeader(target, ".ph-date");
+    await settle();
+    flushSync();
+    const sheet = () => target.querySelector('[data-sheet="date"]');
+    const back = sheet().querySelector('[aria-label="previous month"]');
+    for (let i = 0; i < monthsBetween(LONG_AGO, getLocalDateStr()); i += 1) back.click();
+    flushSync();
+    const day = sheet().querySelector(`[data-date="${LONG_AGO}"]`);
+    expect(day.tagName).toBe("BUTTON");
+    expect(day.dataset.marked).toBe("true");
+    day.click();
+    await settleWithEditor();
+
+    expect(api.getPage).toHaveBeenCalledWith(LONG_AGO, 1, "old");
+    expect(target.querySelector(".ph-date-label").textContent).toContain("jan");
+  });
+
   it("draws a day with no page, and refuses to open it", async () => {
     // The rows here are the days that HAVE pages; a day with none has
     // nothing to open. Drawn and inert rather than absent, because a
@@ -6887,7 +6923,7 @@ describe("ShellApp — the pins screen", () => {
     tapPinRow(target, "a");
     await settle();
 
-    expect(topRows(target)).toEqual(["trail", "unpin"]);
+    expect(topRows(target)).toEqual(["trail", "close", "unpin"]);
   });
 
   it("names the trail the pin is kept on, off the list it already loaded", async () => {
@@ -6908,7 +6944,7 @@ describe("ShellApp — the pins screen", () => {
     expect(top(target).querySelector(".shell-provenance").textContent.trim()).toMatch(
       /^from the book/,
     );
-    expect(topRows(target)).toEqual(["open the page it came from", "trail", "carry forward", "unpin"]);
+    expect(topRows(target)).toEqual(["open the page it came from", "trail", "carry forward", "close", "unpin"]);
   });
 
   it("opens the source page by its ID, which is the only address it carries", async () => {
@@ -7035,6 +7071,25 @@ describe("ShellApp — the pins screen", () => {
     expect(row.querySelector(".shell-row-chevron")).toBeNull();
   });
 
+  it("closes a pin from its own screen, and the row offers reopen (claim 25)", async () => {
+    // Nothing on the phone closed a pin before 0.8.3: the screen offered
+    // source, trail, carry and unpin (tidying-up-written.story's known red).
+    api.getOrCreateToday.mockResolvedValue(withLines(pageRow({ lineage_id: "L1" })));
+    api.getPins.mockResolvedValue([note("a")]);
+    const { target } = render(ShellApp, {});
+    await settle();
+    await pushPins(target);
+    tapPinRow(target, "a");
+    await settle();
+
+    tapTopRow(target, "close");
+    await settle();
+
+    expect(api.updatePinStatus).toHaveBeenCalledWith("a", "closed");
+    expect(topRows(target)).toContain("reopen");
+    expect(topRows(target)).not.toContain("close");
+  });
+
   it("carries a pin forward, and relabels the row under the thumb", async () => {
     api.getOrCreateToday.mockResolvedValue(withLines(pageRow({ lineage_id: "L1" })));
     api.getPins.mockResolvedValue([note("a")]);
@@ -7050,7 +7105,7 @@ describe("ShellApp — the pins screen", () => {
     expect(api.updatePinAutoInsert).toHaveBeenCalledWith("a", true);
     // patchPin writes through to the frozen pin the screen holds, so the
     // row names what the NEXT tap does without leaving and coming back.
-    expect(topRows(target)).toEqual(["trail", "stop carrying forward", "unpin"]);
+    expect(topRows(target)).toEqual(["trail", "stop carrying forward", "close", "unpin"]);
   });
 
   it("keeps what was typed on the page across a push that reaches the pin", async () => {
@@ -7846,6 +7901,26 @@ describe("ShellApp — memory", () => {
     // phone.
     expect(api.searchPages).toHaveBeenCalledWith("draft");
     expect(rowLabels(target)).toEqual(["the first draft"]);
+  });
+
+  it("lists a page the search found that is older than the pages memory read", async () => {
+    // getThread is capped (MEMORY_PAGE_FETCH), and the search only narrowed
+    // what it returned: a page older than the most recent hundred was found
+    // by FTS5 and shown nowhere, "nothing matches" (A16 2026-11-14, an
+    // account of 1218 pages, S3.105). The search's own rows are listed.
+    api.getThread.mockResolvedValue([
+      memoryPage({ id: "a", what_matters_now: "the second reader" }),
+    ]);
+    api.getLineages.mockResolvedValue([{ id: "L1", name: "the book", parent_id: null }]);
+    api.searchPages.mockResolvedValue([
+      memoryPage({ id: "old", date: "2026-10-01", what_matters_now: "the letter from the archive" }),
+    ]);
+    const { target } = render(ShellApp, {});
+    await settle();
+    await openMemory(target);
+    type(target, "letter");
+    await afterDebounce();
+    expect(rowLabels(target)).toEqual(["the letter from the archive"]);
   });
 
   it("gives the whole list back when the field is emptied", async () => {
@@ -9302,7 +9377,7 @@ describe("ShellApp — settings, and the sections it pushes", () => {
 
     expect(target.textContent).not.toContain("not built yet");
     expect(title(target)).toBe("settings");
-    expect(topRowLabels(target)).toEqual(["tone", "font", "data", "lock", "sync", "labs", "about"]);
+    expect(topRowLabels(target)).toEqual(["tone", "font", "size", "writing", "data", "lock", "sync", "labs", "about"]);
   });
 
   it("keeps the tab bar in the slot at the settings root", async () => {
@@ -10492,6 +10567,59 @@ describe("ShellApp — the sync stack, and the camera at the end of it", () => {
       api.syncReset.mockReset();
       api.syncReset.mockResolvedValue();
     }
+  });
+
+  // ── delete account (App Store 5.1.1(v)) ─────────────────────────────
+
+  const ON_HOSTED = { ...ON_ACCOUNT, relay_url: "https://relay.shizumu.app" };
+
+  it("deletes the account from the sync screen, behind a sheet that asks first", async () => {
+    api.syncStatus.mockResolvedValue(ON_HOSTED);
+    api.syncDeleteAccount.mockClear();
+    const { target } = render(ShellApp, {});
+    await settle();
+    await openSettings(target);
+    await press(target, "sync");
+
+    await press(target, "delete account");
+    expect(api.syncDeleteAccount).not.toHaveBeenCalled();
+    const sheet = target.querySelector('[data-sheet="sync-delete-account"]');
+    expect(sheet, "delete account opened no sheet").not.toBeNull();
+    expect(sheet.textContent).toContain("cannot be undone");
+    const destructive = [...sheet.querySelectorAll('[data-destructive="true"]')];
+    expect(destructive.length).toBe(1);
+
+    api.syncStatus.mockResolvedValue(OFF_ACCOUNT);
+    destructive[0].click();
+    flushSync();
+    await settle();
+    await settle();
+
+    expect(api.syncDeleteAccount).toHaveBeenCalledOnce();
+    expect(target.querySelector("[data-sheet]")).toBeNull();
+    expect(topRowFor(target, "set up sync")).toBeTruthy();
+    expect(topRowFor(target, "delete account")).toBeUndefined();
+  });
+
+  it("says nothing was deleted when the relay cannot be reached, and stays on the account", async () => {
+    api.syncStatus.mockResolvedValue(ON_HOSTED);
+    api.syncDeleteAccount.mockClear();
+    api.syncDeleteAccount.mockRejectedValueOnce(new Error("delete failed: transport"));
+    const { target } = render(ShellApp, {});
+    await settle();
+    await openSettings(target);
+    await press(target, "sync");
+    await press(target, "delete account");
+    target.querySelector('[data-sheet="sync-delete-account"] [data-destructive="true"]').click();
+    flushSync();
+    await settle();
+    await settle();
+
+    expect(api.syncDeleteAccount).toHaveBeenCalledOnce();
+    const sheet = target.querySelector('[data-sheet="sync-delete-account"]');
+    expect(sheet, "a failed delete said nothing").not.toBeNull();
+    expect(sheet.textContent).toContain("nothing was deleted");
+    expect(topRowFor(target, "delete account")).toBeTruthy();
   });
 
   it("offers no disconnect off an account", async () => {

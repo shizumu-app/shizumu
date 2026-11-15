@@ -38,6 +38,8 @@ describe("SettingsScreen", () => {
     expect(rowLabels(mountSettings().target)).toEqual([
       "tone",
       "font",
+      "size",
+      "writing",
       "data",
       "lock",
       "sync",
@@ -65,7 +67,7 @@ describe("SettingsScreen", () => {
       "sync",
       "app",
     ]);
-    expect(groups.map((g) => g.querySelectorAll(".shell-row").length)).toEqual([2, 1, 1, 1, 2]);
+    expect(groups.map((g) => g.querySelectorAll(".shell-row").length)).toEqual([4, 1, 1, 1, 2]);
     expect(target.querySelectorAll('[role="separator"]').length).toBe(0);
   });
 
@@ -91,6 +93,6 @@ describe("SettingsScreen", () => {
     // screens with no host, which is where this shape is reached.
     const { target } = mountSettings({ onOpen: null });
     expect(target.querySelectorAll("button").length).toBe(0);
-    expect(rowLabels(target).length).toBe(7);
+    expect(rowLabels(target).length).toBe(9);
   });
 });
