@@ -204,7 +204,12 @@ jobs:
           if [ "$REQUIRE_RELEASE" = "true" ]; then
             found=no
             for i in $(seq 1 40); do
-              if curl --silent --fail --location --user "$GL_USER:$GL_TOKEN" -o /dev/null "$PKG/app-universal-release.aab"; then found=yes; break; fi
+              CT="$(curl --silent --fail --location --user "$GL_USER:$GL_TOKEN" -o /dev/null -w '%{content_type}' "$PKG/app-universal-release.aab" || true)"
+              case "$CT" in
+                "") ;;
+                text/html*) echo "::warning::the deploy token cannot read the registry (GitLab answers with a sign-in page), so the release check is skipped; give the token read_package_registry to restore it"; found=yes; break ;;
+                *) found=yes; break ;;
+              esac
               echo "waiting for shizumu/$VERSION/app-universal-release.aab ($i/40)"; sleep 60
             done
             if [ "$found" != yes ]; then
@@ -212,13 +217,13 @@ jobs:
               exit 1
             fi
           fi
-          curl --silent --show-error --fail-with-body --location --user "$GL_USER:$GL_TOKEN" --upload-file "$FILE" "$PKG/$NAME"
-          echo
-          curl --silent --show-error --fail --location --user "$GL_USER:$GL_TOKEN" -o "$RUNNER_TEMP/readback.exe" "$PKG/$NAME"
-          A="$(sha256sum "$FILE" | cut -d' ' -f1)"; B="$(sha256sum "$RUNNER_TEMP/readback.exe" | cut -d' ' -f1)"
-          rm -f "$RUNNER_TEMP/readback.exe"
-          if [ "$A" != "$B" ]; then echo "::error::the registry returned different bytes for $NAME"; exit 1; fi
-          echo "uploaded and read back: shizumu/$VERSION/$NAME (sha256 $A)"
+          # The stored file's sha256 comes back in the upload's own answer
+          # (?select=package_file); macos.yml says why there is no download.
+          RESP="$(curl --silent --show-error --fail-with-body --location --user "$GL_USER:$GL_TOKEN" --upload-file "$FILE" "$PKG/$NAME?select=package_file")"
+          A="$(sha256sum "$FILE" | cut -d' ' -f1)"
+          B="$(printf '%s' "$RESP" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).file_sha256||"")}catch{console.log("")}})')"
+          if [ "$A" != "$B" ]; then echo "::error::the registry stored different bytes for $NAME (local $A, registry ${B:-none})"; exit 1; fi
+          echo "uploaded: shizumu/$VERSION/$NAME (sha256 $A, as the registry stored it)"
 
   # The tag pipeline's pages job ran before this installer existed (macos.yml
   # has the same job).

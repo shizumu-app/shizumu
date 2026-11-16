@@ -510,7 +510,12 @@ jobs:
             # reaches this step before a cold android build has uploaded.
             found=no
             for i in $(seq 1 40); do
-              if curl --silent --fail --location --user "$GL_USER:$GL_TOKEN" -o /dev/null "$PKG/$MARK"; then found=yes; break; fi
+              CT="$(curl --silent --fail --location --user "$GL_USER:$GL_TOKEN" -o /dev/null -w '%{content_type}' "$PKG/$MARK" || true)"
+              case "$CT" in
+                "") ;;
+                text/html*) echo "::warning::the deploy token cannot read the registry (GitLab answers with a sign-in page), so the release check is skipped; give the token read_package_registry to restore it"; found=yes; break ;;
+                *) found=yes; break ;;
+              esac
               echo "waiting for shizumu/$VERSION/$MARK ($i/40)"; sleep 60
             done
             if [ "$found" != yes ]; then
@@ -524,23 +529,21 @@ jobs:
           # A deploy token with write_package_registry, by HTTP basic auth
           # (GitLab docs, generic packages). --fail-with-body prints GitLab's
           # reason on a 401/403/404 instead of only the status.
-          curl --silent --show-error --fail-with-body --location \
+          # ?select=package_file makes GitLab answer with the stored file,
+          # its sha256 included, so the check needs no read access. It used to
+          # download the file again, and a write-only deploy token gets a
+          # sign-in page for that (0.8.3: windows.yml failed "different bytes"
+          # on an upload that had landed whole).
+          RESP="$(curl --silent --show-error --fail-with-body --location \
             --user "$GL_USER:$GL_TOKEN" \
-            --upload-file "$DMG" "$URL"
-          echo
-          # Read it back and compare, so "uploaded" means the bytes the pages
-          # job will fetch are these bytes.
-          BACK="$RUNNER_TEMP/readback.dmg"
-          curl --silent --show-error --fail --location \
-            --user "$GL_USER:$GL_TOKEN" -o "$BACK" "$URL"
+            --upload-file "$DMG" "$URL?select=package_file")"
           A="$(shasum -a 256 "$DMG" | cut -d' ' -f1)"
-          B="$(shasum -a 256 "$BACK" | cut -d' ' -f1)"
-          rm -f "$BACK"
+          B="$(printf '%s' "$RESP" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).file_sha256||"")}catch{console.log("")}})')"
           if [ "$A" != "$B" ]; then
-            echo "::error::the registry returned different bytes for $DMG_NAME"
+            echo "::error::the registry stored different bytes for $DMG_NAME (local $A, registry ${B:-none})"
             exit 1
           fi
-          echo "uploaded and read back: shizumu/$VERSION/$DMG_NAME (sha256 $A)"
+          echo "uploaded: shizumu/$VERSION/$DMG_NAME (sha256 $A, as the registry stored it)"
 
       - name: Remove the API key
         if: always()
