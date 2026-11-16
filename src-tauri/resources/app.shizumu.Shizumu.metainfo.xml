@@ -199,6 +199,15 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.8.3" date="2026-11-16">
+      <description>
+        <p>Edit an earlier page, if you want to. Earlier days still open read only, and the page now says so, with two ways on: write today, or edit earlier pages. Turn on edit earlier pages, on the page or in settings, and the day you landed on takes your writing where it is, with a quiet line saying which day you are editing. The setting follows your account to the other devices. New pages are still made on today.</p>
+        <p>Pins close again: close a pin you are done with and reopen it later, on the desktop and the phone. A closed pin can be unpinned, its writing kept on the page.</p>
+        <p>The desktop app is one copy: launching it again brings the window back. shizumu --new-page, shizumu --capture "text", shizumu --toggle and shizumu --hidden work from a terminal or a launcher, and shizumu:// links open today, a new page, a page or a pin. The global shortcut can be changed or turned off in settings, the window opens where it was left, shizumu can start at login into the tray, and any file dropped onto the page becomes an image or a file block.</p>
+        <p>The phone sets the size of the writing, and the desktop takes it; each device keeps its own interface size.</p>
+        <p>Fixes: a sync arriving while moving to another page no longer puts the page that was left back on screen. Memory finds a page older than the latest hundred. A page made writable takes typing at once. On the phone, a long press selects a word, the date sheet marks every day with writing, and on some phones the page no longer shrinks to a quarter of the screen while the keyboard is up.</p>
+      </description>
+    </release>
     <release version="0.8.2" date="2026-11-07">
       <description>
         <p>Find what you kept. The pins panel on the desktop and the pins screen on the phone have a search field and a row of chips with counts: this trail, all trails, carries forward, on this page, and kind. On a nested trail the pins sit in two sections, the ones kept on this trail and the ones from parent trails. On a wide window the pins sit beside the page, and the page stays live.</p>
