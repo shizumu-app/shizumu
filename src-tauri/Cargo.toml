@@ -149,10 +149,14 @@ name = "op_log_audit"
 path = "src/bin/op_log_audit.rs"
 
 # The loom rig's earlier-day page writer (story S3). Only with --features rig,
-# so no release build carries it.
-[[bin]]
+# so no release build carries it. An EXAMPLE, not a [[bin]]: the tauri
+# bundler copies every [[bin]] of the crate into the .app and the NSIS
+# installer and ignores required-features, so as a bin it failed the 0.8.3
+# mac and windows builds ("Failed to copy binary ... rig_page").
+# Build: cargo build --features rig --example rig_page
+[[example]]
 name = "rig_page"
-path = "src/bin/rig_page.rs"
+path = "examples/rig_page.rs"
 required-features = ["rig"]
 
 [features]
