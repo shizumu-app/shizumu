@@ -5537,7 +5537,7 @@ dependencies = [
 
 [[package]]
 name = "shizumu"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "age",
  "base64 0.22.1",
@@ -5549,6 +5549,8 @@ dependencies = [
  "clap",
  "ed25519-dalek",
  "flate2",
+ "futures-util",
+ "gtk",
  "hex",
  "hkdf",
  "hmac",

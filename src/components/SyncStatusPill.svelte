@@ -166,6 +166,16 @@
     popoverOpen = false;
   }
 
+  // Escape closes the desktop popover, as every other popover does: its
+  // scrim covers the page while it is open (the rig, 2026-10-24 to 10-30,
+  // was kept off its page by one nothing could close).
+  function onKeydown(e) {
+    if (e.key === "Escape" && popoverOpen) {
+      e.preventDefault();
+      closePopover();
+    }
+  }
+
   function relativeAge(atMs) {
     const age = Date.now() - atMs;
     if (age < 60_000) return "just now";
@@ -196,6 +206,8 @@
     return `last synced ${Math.floor(hours / 24)}d ago`;
   });
 </script>
+
+<svelte:window onkeydown={onKeydown} />
 
 {#if label}
   <div class="wrap">

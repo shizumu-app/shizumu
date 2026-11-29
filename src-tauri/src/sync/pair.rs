@@ -74,6 +74,20 @@ pub struct KeyBundle {
     /// Device UUID the new device adopts.
     #[serde(default)]
     pub device_id: String,
+    /// Every epoch secret (epoch >= 1) the existing device holds, base64.
+    /// Without them a device paired after any key rotation could read only
+    /// what was written before the first one: a rotation wraps its secret
+    /// for the devices that exist at that moment and nobody else. Absent in
+    /// bundles from older apps (serde default), and older apps ignore it.
+    #[serde(default)]
+    pub epoch_secrets: Vec<BundleEpochSecret>,
+}
+
+/// One epoch secret inside a pairing bundle.
+#[derive(Serialize, Deserialize)]
+pub struct BundleEpochSecret {
+    pub epoch: i64,
+    pub secret: String,
 }
 
 // The bundle holds every account secret as base64 strings during the
@@ -88,6 +102,9 @@ impl Drop for KeyBundle {
         self.content_master_key.zeroize();
         self.meta_key.zeroize();
         self.device_sign_priv.zeroize();
+        for e in &mut self.epoch_secrets {
+            e.secret.zeroize();
+        }
         // user_id / device_id are public identifiers, not secrets.
     }
 }
@@ -120,7 +137,33 @@ impl KeyBundle {
             user_id,
             device_sign_priv: String::new(),
             device_id: String::new(),
+            epoch_secrets: Vec::new(),
         })
+    }
+
+    /// Attach the epoch secrets the existing device holds
+    /// (`config::list_epoch_secrets`), so the new device can read every
+    /// epoch from its first pull.
+    pub fn with_epoch_secrets(mut self, secrets: &[(i64, [u8; 32])]) -> Self {
+        self.epoch_secrets = secrets
+            .iter()
+            .map(|(epoch, es)| BundleEpochSecret { epoch: *epoch, secret: B64.encode(es) })
+            .collect();
+        self
+    }
+
+    /// The bundle's epoch secrets as raw bytes. Refuses the whole bundle on
+    /// a malformed one rather than adopting part of the keyring.
+    pub fn epoch_secrets(&self) -> Result<Vec<(i64, [u8; 32])>, String> {
+        self.epoch_secrets
+            .iter()
+            .map(|e| {
+                if e.epoch < 1 {
+                    return Err(format!("bundle epoch secret for epoch {} (epochs start at 1)", e.epoch));
+                }
+                Ok((e.epoch, decode32(&e.secret, "epoch_secrets")?))
+            })
+            .collect()
     }
 
     /// Attach the device identity (seed + UUID) the existing device
@@ -187,6 +230,29 @@ fn decode32(b64: &str, field: &str) -> Result<[u8; 32], String> {
     let mut out = [0u8; 32];
     out.copy_from_slice(&raw);
     Ok(out)
+}
+
+/// Store the epoch secrets a pairing bundle carried and adopt the newest
+/// epoch as current, so the new device both reads and writes under the
+/// account's keys from its first tick. Then rewind the pull cursor over any
+/// op skipped for want of one of these keys (pull.rs
+/// `rewind_for_adopted_keys`), which matters for a device that already
+/// pulled before it had them.
+pub fn adopt_epoch_secrets(conn: &rusqlite::Connection, secrets: &[(i64, [u8; 32])]) -> Result<usize, String> {
+    let mut stored = 0usize;
+    for (epoch, es) in secrets {
+        if crate::sync::config::get_epoch_secret(conn, *epoch).map_err(|e| e.to_string())?.is_none() {
+            crate::sync::config::put_epoch_secret(conn, *epoch, es).map_err(|e| e.to_string())?;
+            stored += 1;
+        }
+    }
+    if let Some(max) = secrets.iter().map(|(e, _)| *e).max() {
+        crate::sync::config::set_current_epoch(conn, max).map_err(|e| e.to_string())?;
+    }
+    if stored > 0 {
+        crate::sync::pull::rewind_for_adopted_keys(conn).map_err(|e| e.to_string())?;
+    }
+    Ok(stored)
 }
 
 /// Wrap the bundle JSON in an age envelope, encrypted to the new
@@ -364,6 +430,50 @@ mod tests {
         assert_eq!(recovered.user_id, bundle.user_id);
         assert_eq!(recovered.user_sign_priv, bundle.user_sign_priv);
         assert_eq!(recovered.content_master_key, bundle.content_master_key);
+    }
+
+    /// The epoch keys ride the age envelope and land in the new device's
+    /// store: from its first pull it can read what was written after any
+    /// rotation, not only what came before the first one (0.8.3 report,
+    /// 2026-11-28).
+    #[test]
+    fn a_bundle_carries_every_epoch_key_and_the_new_device_reads_each_epoch() {
+        let m = generate_seed_phrase();
+        let mut uk = user_keys_from_phrase(&m);
+        uk.user_id = Some(Uuid::new_v4());
+        let existing = crate::test_helpers::test_db();
+        let (e1, e2) = (crate::sync::epoch::generate_epoch_secret(), crate::sync::epoch::generate_epoch_secret());
+        {
+            let c = existing.lock().unwrap();
+            crate::sync::config::put_epoch_secret(&c, 1, &e1).unwrap();
+            crate::sync::config::put_epoch_secret(&c, 2, &e2).unwrap();
+        }
+        let held = crate::sync::config::list_epoch_secrets(&existing.lock().unwrap()).unwrap();
+        let bundle = KeyBundle::from_user_keys(&uk).unwrap().with_epoch_secrets(&held);
+
+        let (ephem_priv, ephem_pub) = generate_ephemeral_keypair();
+        let wrapped = wrap_bundle(&bundle, ephem_pub.as_bytes()).unwrap();
+        let got = unwrap_bundle(&wrapped, &ephem_priv).unwrap();
+
+        let fresh = crate::test_helpers::test_db();
+        let c = fresh.lock().unwrap();
+        assert_eq!(adopt_epoch_secrets(&c, &got.epoch_secrets().unwrap()).unwrap(), 2);
+        assert_eq!(crate::sync::config::get_epoch_secret(&c, 1).unwrap(), Some(e1));
+        assert_eq!(crate::sync::config::get_epoch_secret(&c, 2).unwrap(), Some(e2));
+        assert_eq!(crate::sync::config::get_current_epoch(&c).unwrap(), 2, "the new device writes under the newest epoch");
+    }
+
+    /// A bundle from an app older than the epoch keys still unwraps: the
+    /// new device just gets none, as before.
+    #[test]
+    fn a_bundle_without_epoch_keys_still_reads() {
+        let m = generate_seed_phrase();
+        let mut uk = user_keys_from_phrase(&m);
+        uk.user_id = Some(Uuid::new_v4());
+        let mut json: serde_json::Value = serde_json::to_value(KeyBundle::from_user_keys(&uk).unwrap()).unwrap();
+        json.as_object_mut().unwrap().remove("epoch_secrets");
+        let old: KeyBundle = serde_json::from_value(json).unwrap();
+        assert!(old.epoch_secrets().unwrap().is_empty());
     }
 
     /// Wrong ephemeral private key fails decryption — proves the

@@ -481,18 +481,88 @@ pub fn attachment_set_sync_inner(
                     // reverse the toggle.
                     log::warn!(
                         "attachment_set_sync: delete_attachment for {blob_hash} \
-                         (object {object_key}) failed (local flag stays off; relay object \
-                         may still exist): {e}"
+                         (object {object_key}) failed (local flag stays off; the delete \
+                         is owed and retried on the worker's tick): {e}"
                     );
+                    owe(&db, &object_key, &blob_hash);
                 }
             }
             None => {
-                // Sync isn't active, or this device has no keys — there's
-                // no relay to tell.
+                // Sync isn't active, or this device has no keys: no relay
+                // to tell now. The object is still there, so the delete is
+                // owed until sync comes back (relay_deletes_owed).
+                owe(&db, &object_key, &blob_hash);
             }
         }
     }
     Ok(queued)
+}
+
+/// Note a relay delete still owed; a failure to note it is logged, never
+/// raised (the toggle has already happened).
+fn owe(db: &Db, object_key: &str, blob_hash: &str) {
+    let noted = db.lock().map_err(|e| e.to_string()).and_then(|conn| owe_relay_delete(&conn, object_key, blob_hash));
+    if let Err(e) = noted {
+        log::warn!("attachment_set_sync: could not note the owed relay delete of {object_key}: {e}");
+    }
+}
+
+/// Keep a relay object to delete until the relay takes the delete.
+pub fn owe_relay_delete(conn: &rusqlite::Connection, object_key: &str, blob_hash: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT OR IGNORE INTO relay_deletes_owed (object_key, blob_hash) VALUES (?1, ?2)",
+        params![object_key, blob_hash],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// Retry the owed relay deletes that are due (the worker's tick): a delete
+/// the relay takes, or an object it no longer has (404), is no longer
+/// owed; any other answer waits longer each time, as uploads do. Answers
+/// how many are no longer owed. `delete` is the relay call, handed in.
+pub fn retry_relay_deletes_with<F>(db: &Db, now_ms: i64, mut delete: F) -> Result<usize, String>
+where
+    F: FnMut(&str) -> Result<(), crate::sync::wire::WireError>,
+{
+    let due: Vec<(String, i64)> = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT object_key, attempts FROM relay_deletes_owed WHERE retry_at_ms <= ?1 ORDER BY retry_at_ms")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![now_ms], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        rows
+    };
+    let mut done = 0;
+    for (key, attempts) in due {
+        // The network call runs with the database unlocked.
+        let gone = match delete(&key) {
+            Ok(()) => true,
+            Err(crate::sync::wire::WireError::Wire { status: 404, .. })
+            | Err(crate::sync::wire::WireError::UnexpectedStatus { status: 404, .. }) => true,
+            Err(e) => {
+                log::info!("owed relay delete of {key} failed again: {e}");
+                false
+            }
+        };
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        if gone {
+            conn.execute("DELETE FROM relay_deletes_owed WHERE object_key = ?1", params![key]).map_err(|e| e.to_string())?;
+            done += 1;
+        } else {
+            let next = attempts + 1;
+            conn.execute(
+                "UPDATE relay_deletes_owed SET attempts = ?1, retry_at_ms = ?2 WHERE object_key = ?3",
+                params![next, now_ms + crate::attachments::backfill::upload_retry_delay_ms(next), key],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(done)
 }
 
 #[tauri::command]
@@ -737,6 +807,41 @@ pub fn attachment_local_src(
 mod tests {
     use super::*;
     use crate::test_helpers::test_db;
+
+    #[test]
+    fn an_owed_relay_delete_is_retried_until_the_relay_takes_it() {
+        // beta-launch.md's known-unfixed: a failed DELETE on un-sync
+        // leaked the object, with no retry. It is now owed and retried.
+        let db = test_db();
+        owe_relay_delete(&db.lock().unwrap(), "object-a", "hash-a").unwrap();
+        owe_relay_delete(&db.lock().unwrap(), "object-gone", "hash-g").unwrap();
+        // Owed twice is owed once.
+        owe_relay_delete(&db.lock().unwrap(), "object-a", "hash-a").unwrap();
+        let owed = |db: &Db| db.lock().unwrap().query_row("SELECT COUNT(*) FROM relay_deletes_owed", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(owed(&db), 2);
+        // The relay is down for object-a; object-gone it no longer has (404): that one is done.
+        let mut asked = Vec::new();
+        let done = retry_relay_deletes_with(&db, 1_000, |k| {
+            asked.push(k.to_string());
+            if k == "object-gone" {
+                Err(crate::sync::wire::WireError::UnexpectedStatus { status: 404, body: String::new() })
+            } else {
+                Err(crate::sync::wire::WireError::Transport("connection refused".into()))
+            }
+        })
+        .unwrap();
+        assert_eq!(done, 1);
+        assert_eq!(asked.len(), 2);
+        assert_eq!(owed(&db), 1, "the failed one is still owed");
+        // Not asked again before its backoff ends.
+        let mut again = 0;
+        retry_relay_deletes_with(&db, 1_001, |_| { again += 1; Ok(()) }).unwrap();
+        assert_eq!(again, 0, "a failed delete waits its backoff before the next try");
+        // After it, the relay takes it and nothing is owed.
+        let done = retry_relay_deletes_with(&db, i64::MAX / 2, |_| Ok(())).unwrap();
+        assert_eq!(done, 1);
+        assert_eq!(owed(&db), 0);
+    }
     use httpmock::prelude::*;
     use serde_json::json;
 
@@ -1493,6 +1598,11 @@ mod tests {
             .expect("a relay delete failure must not surface as a command error");
 
         assert!(!row_sync(&db, "hash-z"), "the local flag still flips off");
+        // And the object is owed, so the worker's tick deletes it later
+        // (it leaked here before 0.8.4: no retry, no GC).
+        let owed: Vec<String> = db.lock().unwrap().prepare("SELECT object_key FROM relay_deletes_owed").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(owed, vec!["object-z".to_string()]);
     }
 
     // Sync not configured/active at all: the on->off edge has nothing to
@@ -1507,6 +1617,10 @@ mod tests {
         attachment_set_sync_inner(&db, &engine, "hash-w", false).unwrap();
 
         assert!(!row_sync(&db, "hash-w"));
+        // Nothing is owed: this file never had an object on a relay, so
+        // there is nothing to delete there, now or later.
+        let owed: i64 = db.lock().unwrap().query_row("SELECT COUNT(*) FROM relay_deletes_owed", [], |r| r.get(0)).unwrap();
+        assert_eq!(owed, 0);
     }
 }
 

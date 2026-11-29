@@ -1171,8 +1171,10 @@ export async function clonePageForNewDay(sourcePageId, targetDate) {
   return call("clone_page_for_new_day", { sourcePageId, targetDate });
 }
 
-export async function cleanupOrphanPages() {
-  return call("cleanup_orphan_pages");
+/** The blank-page sweep, sparing `keepPageId`: the page being opened
+ *  (page-being-opened.js; commands.rs cleanup_orphan_pages_keeping). */
+export async function cleanupOrphanPages(keepPageId = null) {
+  return call("cleanup_orphan_pages", { keepPageId });
 }
 
 export async function cleanupEmptyDayMarkers() {
@@ -1267,6 +1269,11 @@ export async function getGlobalShortcut() {
  *  refuses the keys; the old shortcut is kept. */
 export async function setGlobalShortcut(accel) {
   return call("set_global_shortcut", { accel });
+}
+/** While a shortcut is recorded, every key goes to shizumu, keys another
+ *  app holds included (desktop.rs capture_keys); on: false lets them go. */
+export async function captureKeys(on) {
+  return call("capture_keys", { on });
 }
 export async function getStartAtLogin() {
   return call("get_start_at_login");
@@ -1865,6 +1872,12 @@ export async function pairNewComplete(qrPayload, deviceLabel, pollAttempts = 120
  *  it syncs, off when it does not (new_attachment_sync in attachments/commands.rs). */
 export async function attachmentAdd(sourcePath, sync) {
   return call("attachment_add", { sourcePath, sync });
+}
+
+/** The files a file manager copied, read past the webview (desktop.rs
+ *  clipboard_file_paths, 0.8.4): their paths, or none. */
+export async function clipboardFilePaths() {
+  return call("clipboard_file_paths");
 }
 
 /** Add an attachment from bytes read in the WebView (works on Android/iOS/web,

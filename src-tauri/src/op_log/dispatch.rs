@@ -205,6 +205,7 @@ fn page_field_stamp_columns(op: &Op) -> Vec<&'static str> {
         "update_what_matters_now" => vec!["hlc_focus"],
         "update_what_shifted" => vec!["hlc_shifted"],
         "set_focus_lineage" => vec!["hlc_lineage"],
+        "set_page_open" => vec!["hlc_open"],
         "backfill_page_initial_state" => {
             let mut cols = Vec::new();
             if filled("content_json") { cols.push("hlc_content"); }

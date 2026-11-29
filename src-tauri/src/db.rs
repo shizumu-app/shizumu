@@ -134,6 +134,8 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         include_str!("../migrations/027_attachment_gc_swept.sql"),
         include_str!("../migrations/028_attachment_upload_backoff.sql"),
         include_str!("../migrations/029_page_field_hlc.sql"),
+        include_str!("../migrations/030_page_open_hlc.sql"),
+        include_str!("../migrations/031_relay_deletes_owed.sql"),
 ];
 
 pub fn run_migrations(conn: &Connection) -> Result<(), String> {

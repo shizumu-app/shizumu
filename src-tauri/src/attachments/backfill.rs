@@ -282,11 +282,17 @@ pub fn run_sweep(
 ///     `doc_id NULL` (`sync::pull::apply_remote_op`), so this only ever
 ///     sees what this device published — which is the right question:
 ///     "did I already deliver these bytes inline?"
+///   - RECEIVED (0.8.4). A peer's inline op, stored with `doc_id NULL`
+///     and state 'received', delivered the same bytes to every device
+///     that pulled it. Without it each of them uploaded the file again as
+///     an object (beta-launch.md, known-unfixed). Its payload names the
+///     bytes it carries, so it is matched by its `blob_hash`.
 pub fn delivered_inline(conn: &rusqlite::Connection, blob_hash: &str) -> Result<bool, String> {
     let mut stmt = conn
         .prepare(
             "SELECT payload_blob FROM op_log \
-             WHERE op_kind = 'attachment_blob' AND doc_id = ?1 AND state = 'committed'",
+             WHERE op_kind = 'attachment_blob' \
+               AND ((doc_id = ?1 AND state = 'committed') OR (doc_id IS NULL AND state = 'received'))",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -296,7 +302,7 @@ pub fn delivered_inline(conn: &rusqlite::Connection, blob_hash: &str) -> Result<
         .map_err(|e| e.to_string())?;
     Ok(rows.iter().any(|payload| {
         serde_json::from_slice::<crate::sync::wire::attachment_blob::AttachmentBlobPayload>(payload)
-            .map(|p| !crate::sync::wire::attachment_blob::payload_is_reference(&p))
+            .map(|p| p.blob_hash == blob_hash && !crate::sync::wire::attachment_blob::payload_is_reference(&p))
             .unwrap_or(false)
     }))
 }
@@ -723,6 +729,21 @@ where
 /// everything under the phrase-derived key meant a device revoked at
 /// epoch N could still read every attachment uploaded after its
 /// revocation, because it kept the epoch-0 key forever.
+static UPLOAD_PASS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The process's one object-upload pass, or None while another runs. The
+/// startup sweep (run_background) and the worker's tick both upload, and
+/// two passes over the same pending list sealed one file twice under two
+/// keys: two relay objects, one never referenced (beta-launch.md's "the
+/// startup sweep can race the worker tick into a double upload").
+pub fn upload_pass() -> Option<std::sync::MutexGuard<'static, ()>> {
+    match UPLOAD_PASS.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 pub fn run_object_upload_at(
     db: &Db,
     app_dir: &std::path::Path,
@@ -732,6 +753,12 @@ pub fn run_object_upload_at(
     user_keys: &crate::sync::keys::UserKeys,
     engine: &crate::op_log::OpLog,
 ) -> Result<usize, String> {
+    // One pass at a time across the process: the startup sweep and the
+    // worker's tick each ran one over the same pending list (upload_pass).
+    let Some(_pass) = upload_pass() else {
+        log::info!("object upload: another pass is uploading; this one waits for the next tick");
+        return Ok(0);
+    };
     let mut upload = |plaintext: &[u8]| -> Result<(String, i64), UploadFailure> {
         // Resolve the epoch and its key under a short-lived lock, then
         // drop it: the PUT below is a network call and must never run
@@ -1337,6 +1364,21 @@ pub fn run_background(app: tauri::AppHandle, db: Db, engine: crate::op_log::OpLo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_upload_pass_at_a_time_and_a_second_waits_for_the_next_tick() {
+        // The startup sweep and the worker's tick both ran a pass over the
+        // same pending list, and each sealed the same file under a key of
+        // its own: two objects on the relay, one never referenced
+        // (beta-launch.md, known-unfixed). The second pass now does nothing,
+        // which is right: the file is still pending when the first is done,
+        // or uploaded by it, and the next tick finds whichever it is.
+        let first = upload_pass();
+        assert!(first.is_some(), "a pass takes the upload when none runs");
+        assert!(upload_pass().is_none(), "a second pass while one runs takes nothing");
+        drop(first);
+        assert!(upload_pass().is_some(), "after it, the next pass takes it");
+    }
     use crate::test_helpers::{insert_page, test_db};
     use std::collections::HashMap;
 
@@ -1522,6 +1564,37 @@ mod tests {
                 state
             ],
         ).unwrap();
+    }
+
+    #[test]
+    fn bytes_a_peer_delivered_inline_are_not_uploaded_again_by_this_one() {
+        // beta-launch.md's known-unfixed: a received legacy inline op could
+        // be re-uploaded as an object by every peer that pulled it.
+        // Received ops are stored with doc_id NULL and state 'received', so
+        // the "did I deliver these bytes inline" question never saw them.
+        let db = test_db();
+        add_attachment(&db, "peer-sent", true, true);
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO op_log (op_id, op_kind, doc_id, stream_id, payload_blob, hlc_ts, state, applied_at, created_at) \
+                 VALUES ('op-from-peer', 'attachment_blob', NULL, 0, ?1, 1, 'received', 0, 0)",
+                rusqlite::params![serde_json::to_vec(&inline_payload("peer-sent", b"hello")).unwrap()],
+            ).unwrap();
+        }
+        assert!(delivered_inline(&db.lock().unwrap(), "peer-sent").unwrap(), "a peer's inline op delivered these bytes");
+        assert!(pending_object_upload(&db).unwrap().iter().all(|(h, _)| h != "peer-sent"), "so this device does not upload them again");
+        // A received REFERENCE is no delivery of bytes: that file stays uploadable when its object is gone.
+        add_attachment(&db, "peer-ref", true, true);
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO op_log (op_id, op_kind, doc_id, stream_id, payload_blob, hlc_ts, state, applied_at, created_at) \
+                 VALUES ('op-ref-from-peer', 'attachment_blob', NULL, 0, ?1, 1, 'received', 0, 0)",
+                rusqlite::params![serde_json::to_vec(&reference_payload("peer-ref", Some("obj-1"))).unwrap()],
+            ).unwrap();
+        }
+        assert!(!delivered_inline(&db.lock().unwrap(), "peer-ref").unwrap());
     }
 
     fn inline_payload(hash: &str, bytes: &[u8]) -> Value {

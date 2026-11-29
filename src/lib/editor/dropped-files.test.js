@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { droppedFilesPlan, attachmentNode, READONLY_DROP_NOTE, droppedPaths, droppedUriText } from "./dropped-files.js";
+import { droppedFilesPlan, attachmentNode, READONLY_DROP_NOTE, droppedPaths, droppedUriText, pastedFilesWay, nativeDropPoint } from "./dropped-files.js";
 
 const pdf = { name: "timetable.pdf", type: "application/pdf" };
 const png = { name: "map.png", type: "image/png" };
@@ -89,5 +89,45 @@ describe("isFileDrag", () => {
   it("leaves a text drag to the editor, which moves the text", () => {
     expect(isFileDrag(["text/plain", "text/html"])).toBe(false);
     expect(isFileDrag(null)).toBe(false);
+  });
+});
+
+describe("files pasted on the page (S124, claim 137)", () => {
+  const data = ({ types = [], files = [], items = [], get = {} } = {}) => ({ types, files, items, getData: (t) => get[t] ?? "" });
+  it("a file manager's copy whose files the webview hands over is inserted as those files", () => {
+    expect(pastedFilesWay(data({ types: ["Files"], files: [pdf] }), { desktop: true })).toEqual({ way: "files" });
+  });
+  it("file links that are the whole of the paste are its files; a sentence with a link in it stays text", () => {
+    const list = "file:///home/a/packing%20list.odt\nfile:///home/a/tides.txt\n";
+    expect(pastedFilesWay(data({ types: ["text/uri-list"], get: { "text/uri-list": list } }), { desktop: true }))
+      .toEqual({ way: "paths", paths: ["/home/a/packing list.odt", "/home/a/tides.txt"] });
+    // A line of words that names a file is writing, not a file to attach.
+    expect(pastedFilesWay(data({ types: ["text/plain"], get: { "text/plain": "see file:///home/a/x.pdf for the times" } }), { desktop: true })).toBe(null);
+  });
+  it("on the desktop app, a paste the webview hands over empty, or naming a file list it left empty, is read from the system", () => {
+    // WebKitGTK gives the page nothing for a file manager's copy, as for an image (native-clipboard.js).
+    expect(pastedFilesWay(data(), { desktop: true })).toEqual({ way: "native" });
+    expect(pastedFilesWay(data({ types: ["text/uri-list"] }), { desktop: true })).toEqual({ way: "native" });
+    expect(pastedFilesWay(data({ types: ["x-special/gnome-copied-files"] }), { desktop: true })).toEqual({ way: "native" });
+  });
+  it("text, an image, or a phone's empty paste are not files: the editor's other paths take them", () => {
+    // null is right here: each of these has its own handling further down handlePaste.
+    expect(pastedFilesWay(data({ types: ["text/plain"], get: { "text/plain": "hello" } }), { desktop: true })).toBe(null);
+    expect(pastedFilesWay(data({ types: ["Files"], files: [png] }), { desktop: true })).toBe(null);
+    expect(pastedFilesWay(data(), { desktop: false })).toBe(null);
+  });
+});
+
+describe("a native drop's point (S124, claim 138)", () => {
+  it("is the window's physical pixels in the page's CSS pixels", () => {
+    // WebKitGTK hands the page only the first of several dropped files; the
+    // native drop has them all, at a physical point the page reads in CSS px.
+    expect(nativeDropPoint({ x: 800, y: 300 }, 2)).toEqual({ x: 400, y: 150 });
+    expect(nativeDropPoint({ x: 801, y: 301 }, 1)).toEqual({ x: 801, y: 301 });
+  });
+  it("is none without a point, and a scale of nothing counts as one", () => {
+    // null is right: a drop with no point has no line to land in.
+    expect(nativeDropPoint(null, 1)).toBe(null);
+    expect(nativeDropPoint({ x: 10, y: 20 }, 0)).toEqual({ x: 10, y: 20 });
   });
 });

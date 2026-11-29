@@ -10,7 +10,7 @@ const host = process.env.TAURI_DEV_HOST;
 
 // The browser demo counts its visits with the website's own goatcounter, the
 // same counter Base.astro puts on every site page, so a visit to /try/app/
-// reads as a demo try in promo (marketing/promo/core/tries.js). It is added
+// reads as a demo try in the site's own stats. It is added
 // to the demo build's page alone: the app itself never carries it, since
 // nothing leaves the device without an explicit export.
 export const DEMO_COUNTER = Object.freeze({ count: "https://stats.shizumu.app/count", src: "https://stats.shizumu.app/count.js" });

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Declare NSCameraUsageDescription in the generated iOS Info.plist.
+"""Declare NSCameraUsageDescription (and the export compliance answer,
+ITSAppUsesNonExemptEncryption) in the generated iOS Info.plist.
 
 `tauri ios init` regenerates src-tauri/gen/apple/ on every CI build — the whole
 of `src-tauri/gen/` is gitignored (see .gitignore, "The whole gen/ tree is
@@ -83,11 +84,28 @@ if not isinstance(plist, dict):
         "the camera key goes"
     )
 
-if KEY in plist:
-    print(f"patch-ios-camera: {KEY} already present in {path}; nothing to do")
+# The export compliance answer. App Store Connect asks it for every build
+# unless Info.plist answers it, and the TestFlight hand-off (asc.mjs) stops at
+# the question. False is the answer the owner gave by hand for every build from
+# 0.7.8 to 0.8.3 (read back from the API on 2026-11-28): the app uses only
+# standard algorithms (XChaCha20-Poly1305, SQLCipher's AES, TLS) to protect the
+# writer's own data. The owner chose to answer it here (option B on the release
+# automation page). If the app ever ships proprietary or non-standard crypto,
+# this answer is wrong and must change with it.
+ENCRYPTION_KEY = "ITSAppUsesNonExemptEncryption"
+
+wanted = {KEY: DESCRIPTION, ENCRYPTION_KEY: False}
+added = [k for k in wanted if k not in plist]
+
+for k in wanted:
+    if k in plist:
+        print(f"patch-ios-camera: {k} already present in {path}; left as it is")
+
+if not added:
     sys.exit(0)
 
-plist[KEY] = DESCRIPTION
+for k in added:
+    plist[k] = wanted[k]
 
 with open(path, "wb") as fh:
     plistlib.dump(plist, fh)
@@ -95,7 +113,10 @@ with open(path, "wb") as fh:
 # Read back rather than trusting the write: this runs against a file another
 # tool generated moments earlier, and a silent no-op here is a crash on device.
 with open(path, "rb") as fh:
-    if KEY not in plistlib.load(fh):
-        sys.exit(f"patch-ios-camera: write failed — {KEY} still absent from {path}")
+    back = plistlib.load(fh)
+missing = [k for k in added if k not in back]
+if missing:
+    sys.exit(f"patch-ios-camera: write failed — {', '.join(missing)} still absent from {path}")
 
-print(f"patch-ios-camera: declared {KEY} in {path}")
+for k in added:
+    print(f"patch-ios-camera: declared {k} in {path}")

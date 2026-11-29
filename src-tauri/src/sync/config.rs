@@ -334,6 +334,29 @@ pub fn get_epoch_secret(conn: &Connection, epoch: i64) -> rusqlite::Result<Optio
     }))
 }
 
+/// Every epoch secret this device holds, oldest epoch first. Pairing hands
+/// them to the new device (pair.rs `with_epoch_secrets`): a rotation wraps an
+/// epoch's secret only for the devices that exist when it runs, so a device
+/// paired afterwards had no other way to read anything written since, and
+/// its first pull skipped those ops for good (0.8.3 report, 2026-11-28).
+pub fn list_epoch_secrets(conn: &Connection) -> rusqlite::Result<Vec<(i64, [u8; 32])>> {
+    let mut st = conn.prepare("SELECT role, key_data FROM sync_keys WHERE role LIKE 'epoch_secret_%'")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (role, data) = row?;
+        let Some(epoch) = role.strip_prefix("epoch_secret_").and_then(|n| n.parse::<i64>().ok()) else { continue };
+        if epoch < 1 || data.len() != 32 {
+            continue;
+        }
+        let mut es = [0u8; 32];
+        es.copy_from_slice(&data);
+        out.push((epoch, es));
+    }
+    out.sort_by_key(|(e, _)| *e);
+    Ok(out)
+}
+
 /// The account's current key epoch (new ops are emitted under this).
 /// Defaults to 0 on a fresh / pre-rotation DB.
 pub fn get_current_epoch(conn: &Connection) -> rusqlite::Result<i64> {

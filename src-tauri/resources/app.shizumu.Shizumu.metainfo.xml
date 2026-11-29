@@ -199,6 +199,14 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.8.4" date="2026-11-27">
+      <description>
+        <p>A page you close stays closed, on every device. Closing a page used to stay on the device you closed it on. The other one kept it open and offered it as an earlier page to edit. Now the closed page reaches the other device too, and says it is done there as well.</p>
+        <p>Deleted pages stay deleted. A page deleted on one device could come back blank if the other still had it open and saved once more with nothing on it. That empty save no longer brings it back.</p>
+        <p>Files from the file manager, all of them. On Linux, several files dropped at once now all land on the line, in the order you dropped them. A file copied in the file manager can be pasted onto the page too.</p>
+        <p>The desktop does what you asked. The shizumu --capture command lands on today's page even while memory is open, and --new-page keeps the page it made. Recording a shortcut takes keys another app holds and says they are taken. The window keeps its place through a logout or a shutdown, not only a clean quit.</p>
+      </description>
+    </release>
     <release version="0.8.3" date="2026-11-16">
       <description>
         <p>Edit an earlier page, if you want to. Earlier days still open read only, and the page now says so, with two ways on: write today, or edit earlier pages. Turn on edit earlier pages, on the page or in settings, and the day you landed on takes your writing where it is, with a quiet line saying which day you are editing. The setting follows your account to the other devices. New pages are still made on today.</p>

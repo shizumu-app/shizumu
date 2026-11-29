@@ -36,7 +36,13 @@
     const v = value || "";
     const pid = pageId;
     if (!focusPropChanged(seenProp, pid, v)) return;
+    const samePage = seenProp !== null && seenProp.pageId === pid;
     seenProp = { pageId: pid, value: v };
+    // Our own typing echoed back: Page.svelte's onInput copies the text into
+    // page.what_matters_now, so on the same page a prop equal to the text is
+    // not a save from anywhere. Taking it as one marked the text saved, and
+    // the blur then saved nothing (J2.14, J19.3, 2026-11-22).
+    if (samePage && v === text) return;
     if (v !== text) text = v;
     lastSyncedValue = v;
   });

@@ -12,6 +12,8 @@ pub mod export;
 pub mod gdk_backend;
 pub mod cli;
 pub mod desktop;
+#[cfg(target_os = "linux")]
+pub mod login_entry;
 pub mod trail_export;
 #[cfg(target_os = "linux")]
 mod gnome_search;
@@ -413,16 +415,36 @@ pub fn run() {
                     app.state::<tray::CloseToTray>().0.load(std::sync::atomic::Ordering::Relaxed),
                 );
                 let builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?;
+                // Files dropped from a file manager are taken natively on
+                // Linux (0.8.4, claim 138): WebKitGTK hands the page only the
+                // first file's link of several. EditorCore inserts every path
+                // from the drop event. Elsewhere the page gets the dropped
+                // files whole, so the native handler stays off there, as it
+                // was (tauri.conf.json's dragDropEnabled is the Linux value).
+                #[cfg(all(desktop, not(target_os = "linux")))]
+                let builder = builder.disable_drag_drop_handler();
                 #[cfg(desktop)]
                 let builder = builder.visible(!hidden);
                 #[cfg(mobile)]
                 let _ = hidden;
                 let window = builder.build()?;
-                // Where the writer left it (window-state saves on exit).
+                // Where the writer left it (window-state; saved when still, below).
                 #[cfg(desktop)]
                 {
-                    use tauri_plugin_window_state::{StateFlags, WindowExt};
+                    use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
                     let _ = window.restore_state(StateFlags::all());
+                    // Saved once the window is still, not only on a clean
+                    // exit, so a logout or shutdown keeps where it was left
+                    // (desktop::after_quiet; story S127, claims 155-157).
+                    let handle = app.handle().clone();
+                    let poke = desktop::after_quiet(std::time::Duration::from_millis(750), move || {
+                        let _ = handle.save_window_state(StateFlags::all());
+                    });
+                    window.on_window_event(move |e| {
+                        if matches!(e, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)) {
+                            let _ = poke.send(());
+                        }
+                    });
                     if hidden {
                         let _ = window.hide();
                     }
@@ -519,6 +541,7 @@ pub fn run() {
             commands::cleanup_orphan_pages,
             commands::update_what_matters_now,
             commands::update_what_shifted,
+            commands::set_page_open,
             commands::get_adjacent_page,
             commands::get_page_count_for_date,
             commands::strike_line,
@@ -533,7 +556,9 @@ pub fn run() {
             desktop::take_desktop_actions,
             desktop::get_global_shortcut,
             desktop::set_global_shortcut,
+            desktop::capture_keys,
             desktop::get_start_at_login,
+            desktop::clipboard_file_paths,
             desktop::set_start_at_login,
             commands::delete_all_data,
             commands::get_open_focuses,

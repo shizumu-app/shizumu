@@ -1,4 +1,5 @@
 <script>
+  import { pageBeingOpened } from "../lib/page-being-opened.js";
   import { onMount, onDestroy, tick } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import { saveHealth } from "../lib/save-health.js";
@@ -65,7 +66,7 @@
   import { SYNC_JOINED } from "../lib/sync-joined.js";
   import { pinsPanelPlacement, dockedSheetWidth, DOCK_PANEL_WIDTH } from "../lib/pins-dock.js";
   import { pageReadonly, earlierPageMark } from "../shell/page-writable.js";
-  import { captureNodes, linkFor } from "../lib/desktop-actions.js";
+  import { captureNodes, linkFor, applyWhenReady } from "../lib/desktop-actions.js";
   import { writeClipboard } from "../lib/clipboard-write.js";
   import { watchTextFocus } from "../lib/text-focus.js";
   import { earlierEdits, loadEarlierEdits, setEarlierEdits } from "../lib/earlier-edits-flag.js";
@@ -265,8 +266,15 @@
     if (!page || page.id !== intent.pageId || !flowModeRef) return;
     appliedIntentSeq = intent.seq;
     if (intent.capture) {
-      if (isWritable) flowModeRef.appendNodesToDoc?.(captureNodes(intent.capture));
-      else console.warn("capture: today's page is not writable");
+      if (!isWritable) console.warn("capture: today's page is not writable");
+      else {
+        // The editor may still be mounting (a page opened from memory):
+        // appendNodesToDoc answers 0 until it is up, so it is tried again.
+        const nodes = captureNodes(intent.capture);
+        applyWhenReady(() => flowModeRef?.appendNodesToDoc?.(nodes)).then((took) => {
+          if (!took) console.warn("capture: the page's editor never took the line");
+        });
+      }
     }
     if (intent.attach) flowModeRef.attachFromPath?.(intent.attach);
     if (intent.revealPin) {
@@ -345,7 +353,9 @@
     // launch) but never received content. Without this, the rail's
     // "self-pin" exception keeps surfacing them as orphan dots whenever the
     // user happens to land on one.
-    try { await cleanupOrphanPages(); } catch {}
+    // Never the page this mount is opening: a desktop action may have just
+    // made it, blank (page-being-opened.js, S125.144).
+    try { await cleanupOrphanPages(pageBeingOpened(continueFocus)); } catch {}
     try { await cleanupEmptyDayMarkers(); } catch {}
 
     // Load the earliest write date up front. The calendar in PageNav uses

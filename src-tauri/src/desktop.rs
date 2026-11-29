@@ -71,7 +71,13 @@ pub fn show_main_window(app: &AppHandle) {
 pub fn toggle_main_window(app: &AppHandle) {
     #[cfg(desktop)]
     if let Some(window) = app.get_webview_window("main") {
-        if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(true) {
+        let visible = window.is_visible();
+        let focused = window.is_focused();
+        let hide = *visible.as_ref().unwrap_or(&false) && *focused.as_ref().unwrap_or(&true);
+        // What the window said and what was done: the one line a "toggle
+        // did nothing" report needs (S128.161.2 on the rig, 2026-11-22).
+        log::info!("toggle: visible={visible:?} focused={focused:?} -> {}", if hide { "hide" } else { "show" });
+        if hide {
             let _ = window.hide();
         } else {
             show_main_window(app);
@@ -79,6 +85,84 @@ pub fn toggle_main_window(app: &AppHandle) {
     }
     #[cfg(mobile)]
     let _ = app;
+}
+
+/// Run `f` once things go quiet: every `poke()` (a send on the answered
+/// sender) restarts the wait, and `f` runs when `quiet` passes with none.
+/// The window's place is saved this way (lib.rs): tauri-plugin-window-state
+/// writes it only on a clean exit, so a logout, a shutdown or a kill lost
+/// every move since the launch (found by the loom rig, 2026-11-23). One
+/// thread, however many moves a drag sends.
+pub fn after_quiet(quiet: std::time::Duration, f: impl Fn() + Send + 'static) -> std::sync::mpsc::Sender<()> {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            loop {
+                match rx.recv_timeout(quiet) {
+                    Ok(()) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            f();
+        }
+    });
+    tx
+}
+
+/// The paths in a file manager's copy: GNOME's x-special/gnome-copied-files
+/// ("copy" or "cut", then one file:// link a line) or a text/uri-list.
+/// Only file:// lines count, decoded to paths.
+pub fn copied_file_paths(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter_map(|l| l.strip_prefix("file://"))
+        .map(|rest| {
+            // file:///home/a or file://localhost/home/a
+            let path = rest.strip_prefix("localhost").unwrap_or(rest);
+            crate::cli::percent_decode(path)
+        })
+        .filter(|p| p.starts_with('/'))
+        .collect()
+}
+
+/// The files a file manager copied, read from the system clipboard past the
+/// webview (0.8.4, story desktop-file-drop claim 137): WebKitGTK hands the
+/// page nothing for such a paste, as for an image (native-clipboard.js).
+/// GTK's clipboard is read on its own thread, the main one. Asked only on
+/// the writer's own ctrl+V, when the paste arrived without its files.
+#[cfg(all(desktop, target_os = "linux"))]
+#[tauri::command]
+pub async fn clipboard_file_paths(app: AppHandle) -> Vec<String> {
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let asked = app.run_on_main_thread(move || {
+        let clip = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
+        let mut text = String::new();
+        for target in ["x-special/gnome-copied-files", "text/uri-list"] {
+            if let Some(data) = clip.wait_for_contents(&gtk::gdk::Atom::intern(target)) {
+                let bytes = data.data();
+                if !bytes.is_empty() {
+                    text = String::from_utf8_lossy(&bytes).into_owned();
+                    break;
+                }
+            }
+        }
+        let _ = tx.send(text);
+    });
+    if asked.is_err() {
+        return Vec::new();
+    }
+    let text = tauri::async_runtime::spawn_blocking(move || rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or_default())
+        .await
+        .unwrap_or_default();
+    copied_file_paths(&text)
+}
+
+/// Elsewhere the webview hands a paste's files over itself.
+#[cfg(not(all(desktop, target_os = "linux")))]
+#[tauri::command]
+pub async fn clipboard_file_paths() -> Vec<String> {
+    Vec::new()
 }
 
 /// Does a login start stay in the tray? Only when it was asked to start
@@ -211,9 +295,75 @@ pub fn set_global_shortcut(app: AppHandle, accel: String) -> Result<ShortcutStat
     Ok(ShortcutState { value: next, reason: None })
 }
 
+/// While the row records a shortcut, every key goes to shizumu. Another app's
+/// global shortcut is an X passive grab, and the X server hands those keys to
+/// that app, never to the window in front: recording keys someone else held
+/// waited on "press the keys…" with nothing to say (A16 rig 2026-11-23,
+/// S122.124). An active keyboard grab outranks a passive one, as a desktop's
+/// own keyboard settings take one to record, so the keys reach the row, and
+/// set_global_shortcut can say they are already used. On Wayland the grab
+/// covers this app's windows only, which is where the keys go anyway.
+#[cfg(all(desktop, target_os = "linux"))]
+#[tauri::command]
+pub fn capture_keys(app: AppHandle, on: bool) -> Result<(), String> {
+    use gtk::prelude::*;
+    use tauri::Manager;
+    let window = app.get_webview_window("main").ok_or("no main window")?;
+    app.run_on_main_thread(move || {
+        let Ok(gtk_window) = window.gtk_window() else { return };
+        let Some(gdk_window) = gtk_window.window() else { return };
+        let Some(seat) = gdk_window.display().default_seat() else { return };
+        if on {
+            let status = seat.grab(&gdk_window, gtk::gdk::SeatCapabilities::KEYBOARD, false, None, None, None);
+            if status != gtk::gdk::GrabStatus::Success {
+                log::warn!("keyboard grab for recording a shortcut: {status:?}");
+            }
+        } else {
+            seat.ungrab();
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Elsewhere the recorder already receives the keys in front.
+#[cfg(any(mobile, all(desktop, not(target_os = "linux"))))]
+#[tauri::command]
+pub fn capture_keys(_on: bool) -> Result<(), String> {
+    Ok(())
+}
+
 // ── start at login ─────────────────────────────────────────────────────
 
-#[cfg(desktop)]
+// On Linux shizumu keeps its own login entry (login_entry.rs): the
+// plugin wrote ~/.config/autostart whatever XDG_CONFIG_HOME said, and in
+// the flatpak it could not work at all. macOS and Windows keep the plugin.
+
+#[cfg(all(desktop, target_os = "linux"))]
+#[tauri::command]
+pub fn get_start_at_login(app: AppHandle) -> bool {
+    if crate::login_entry::in_flatpak_sandbox() {
+        return read_setting(&app, crate::login_entry::FLATPAK_SETTING).as_deref() == Some("true");
+    }
+    crate::login_entry::native_is_enabled()
+}
+
+/// The login entry starts the app with `--hidden`, into the tray.
+#[cfg(all(desktop, target_os = "linux"))]
+#[tauri::command]
+pub async fn set_start_at_login(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    if crate::login_entry::in_flatpak_sandbox() {
+        let granted = crate::login_entry::portal_set(enabled).await?;
+        let on = enabled && granted;
+        write_setting(&app, crate::login_entry::FLATPAK_SETTING, if on { "true" } else { "false" })?;
+        if enabled && !granted {
+            return Err("the desktop did not allow shizumu to start at login".into());
+        }
+        return Ok(on);
+    }
+    crate::login_entry::native_set(enabled)
+}
+
+#[cfg(all(desktop, not(target_os = "linux")))]
 #[tauri::command]
 pub fn get_start_at_login(app: AppHandle) -> bool {
     use tauri_plugin_autostart::ManagerExt;
@@ -221,7 +371,7 @@ pub fn get_start_at_login(app: AppHandle) -> bool {
 }
 
 /// The login entry starts the app with `--hidden`, into the tray.
-#[cfg(desktop)]
+#[cfg(all(desktop, not(target_os = "linux")))]
 #[tauri::command]
 pub fn set_start_at_login(app: AppHandle, enabled: bool) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;
@@ -263,6 +413,34 @@ mod tests {
         // No tray to come back from: the window opens.
         assert!(!login_start_hidden(true, false));
         assert!(!login_start_hidden(false, true));
+    }
+
+    #[test]
+    fn a_burst_of_moves_saves_once_after_it_goes_quiet() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+        let saves = Arc::new(AtomicUsize::new(0));
+        let s = saves.clone();
+        let poke = after_quiet(Duration::from_millis(60), move || { s.fetch_add(1, Ordering::SeqCst); });
+        for _ in 0..20 { poke.send(()).unwrap(); std::thread::sleep(Duration::from_millis(5)); }
+        assert_eq!(saves.load(Ordering::SeqCst), 0, "nothing is saved while the window still moves");
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(saves.load(Ordering::SeqCst), 1, "one save once it is still");
+        poke.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(saves.load(Ordering::SeqCst), 2, "a later move saves again");
+    }
+
+    #[test]
+    fn a_file_managers_copy_is_read_as_its_paths() {
+        // GNOME's form: the verb first, then the links.
+        assert_eq!(copied_file_paths("copy\nfile:///home/a/packing%20list.odt\nfile:///home/a/tides.txt"),
+            vec!["/home/a/packing list.odt", "/home/a/tides.txt"]);
+        // KDE's text/uri-list, with CRLF and a localhost host.
+        assert_eq!(copied_file_paths("file://localhost/tmp/a.pdf\r\n"), vec!["/tmp/a.pdf"]);
+        // A web link or words are no files: nothing to attach, said as none.
+        assert!(copied_file_paths("https://example.com/a.pdf\nhello").is_empty());
     }
 
     #[test]

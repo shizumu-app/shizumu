@@ -474,8 +474,9 @@ pub fn cleanup_orphan_pages(
     db: State<'_, Db>,
     engine: State<'_, op_log::OpLog>,
     worker_slot: State<'_, SyncWorkerSlot>,
+    keep_page_id: Option<String>,
 ) -> Result<i64, String> {
-    let deleted = cleanup_orphan_pages_inner(&db, &engine)?;
+    let deleted = cleanup_orphan_pages_keeping(&db, &engine, keep_page_id.as_deref())?;
     // Only wake when something was actually tombstoned — this runs on
     // every app boot, and most boots find nothing to sweep; waking the
     // worker on every single launch regardless would be a needless tick.
@@ -552,6 +553,15 @@ fn foreign_touch_blocks_sweep(conn: &rusqlite::Connection, page_id: &str) -> boo
 }
 
 pub fn cleanup_orphan_pages_inner(db: &Db, engine: &op_log::OpLog) -> Result<i64, String> {
+    cleanup_orphan_pages_keeping(db, engine, None)
+}
+
+/// The sweep, sparing `keep`: the page the writer is being taken to. It
+/// runs when Page mounts, which its comment below assumed is before any
+/// page is resolved; a desktop action is not (S125.144, A16 2026-11-23:
+/// with memory open, shizumu --new-page made a blank page, the switch to
+/// the page view mounted Page, and its sweep took the new page).
+pub fn cleanup_orphan_pages_keeping(db: &Db, engine: &op_log::OpLog, keep: Option<&str>) -> Result<i64, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
 
     // Sync race guard: before the first pull of this session, an empty row
@@ -592,6 +602,9 @@ pub fn cleanup_orphan_pages_inner(db: &Db, engine: &op_log::OpLog) -> Result<i64
 
     let mut deleted = 0i64;
     for (id, _content_json) in candidates {
+        if keep == Some(id.as_str()) {
+            continue;
+        }
         // The SQL above is only a prefilter; `page_is_gc_eligible` is the
         // decision, and it is the same one the receiving device applies to
         // the tombstone this loop is about to broadcast.
@@ -692,6 +705,40 @@ pub fn update_what_matters_now_inner(
         serde_json::json!({ "text": text }),
     );
 
+    Ok(())
+}
+
+/// Close or reopen a page (0.8.4, promise #108). The state travels as a
+/// `set_page_open` op, last-write-wins on its own stamp (migration 030), so
+/// the other device follows. No writer-facing control calls it yet; the rig
+/// does (`rig_page --closed`), through this same path.
+#[tauri::command]
+pub fn set_page_open(
+    db: State<'_, Db>,
+    engine: State<'_, op_log::OpLog>,
+    worker_slot: State<'_, SyncWorkerSlot>,
+    page_id: String,
+    open: bool,
+) -> Result<(), String> {
+    set_page_open_inner(&db, &engine, &page_id, open)?;
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    schedule_sync_wake(&worker_slot, &conn);
+    Ok(())
+}
+
+pub fn set_page_open_inner(db: &Db, engine: &op_log::OpLog, page_id: &str, open: bool) -> Result<(), String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let n = conn
+        .execute(
+            "UPDATE pages SET is_open = ?, updated_at = ? WHERE id = ?",
+            params![if open { 1 } else { 0 }, &now, page_id],
+        )
+        .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err(format!("no page {page_id}"));
+    }
+    op_log::emit_page(engine, &conn, page_id, "set_page_open", serde_json::json!({ "open": open }));
     Ok(())
 }
 
@@ -6857,8 +6904,17 @@ pub async fn pair_existing_confirm(
     let new_dev_id = new_device_keys.device_id;
 
     // Build + age-wrap the bundle, with device identity attached.
+    // Every epoch key this device holds goes along: a rotation wraps its
+    // key only for the devices that exist when it runs, so without these the
+    // new device reads nothing written since the first revoke (0.8.3 report,
+    // 2026-11-28: the phone showed only the oldest days).
+    let epoch_secrets = {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        crate::sync::config::list_epoch_secrets(&conn).map_err(|e| e.to_string())?
+    };
     let bundle = crate::sync::pair::KeyBundle::from_user_keys(&user_keys)?
-        .with_device_identity(&new_dev_seed, &new_dev_id);
+        .with_device_identity(&new_dev_seed, &new_dev_id)
+        .with_epoch_secrets(&epoch_secrets);
     let wrapped = crate::sync::pair::wrap_bundle(&bundle, &pub_bytes)?;
     let wrapped_b64 = B64.encode(&wrapped);
 
@@ -7085,6 +7141,7 @@ pub async fn pair_new_complete(
     let bundle = crate::sync::pair::unwrap_bundle(&wrapped_bytes, &ephem_priv)?;
     let bundle_user_id = bundle.user_id.clone();
     let embedded = bundle.embedded_device()?;
+    let epoch_secrets = bundle.epoch_secrets()?;
     let user_keys = bundle.into_user_keys()?;
 
     // 3. Adopt the device identity the existing device generated for
@@ -7142,6 +7199,9 @@ pub async fn pair_new_complete(
             .map_err(|e| e.to_string())?;
         crate::sync::keys::persist_user_keys_raw(&conn, &user_keys)
             .map_err(|e| e.to_string())?;
+        // The epoch keys the other device sent, before the first pull runs.
+        let n = crate::sync::pair::adopt_epoch_secrets(&conn, &epoch_secrets)?;
+        log::info!("pair: adopted {n} epoch key(s) from the other device");
     }
 
     let now_ms = std::time::SystemTime::now()
@@ -7303,6 +7363,30 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A page's closed state is written with an op, so the other device
+    /// follows (0.8.4, promise #108: is_open had no op, and a page closed on
+    /// the laptop stayed open on the phone).
+    #[test]
+    fn closing_a_page_writes_the_row_and_an_op_that_carries_it() {
+        let db = test_db();
+        let engine = engine_for(&db);
+        let pwl = create_new_page_inner(&db, &engine, "2026-11-04").unwrap();
+        set_page_open_inner(&db, &engine, &pwl.page.id, false).unwrap();
+        let conn = db.lock().unwrap();
+        let open: i64 = conn.query_row("SELECT is_open FROM pages WHERE id = ?", [&pwl.page.id], |r| r.get(0)).unwrap();
+        assert_eq!(open, 0);
+        let carried: Option<bool> = conn
+            .query_row(
+                "SELECT json_extract(CAST(payload_blob AS TEXT), '$.fields.open') FROM op_log
+                  WHERE json_extract(CAST(payload_blob AS TEXT), '$.op') = 'set_page_open'
+                    AND json_extract(CAST(payload_blob AS TEXT), '$.page_id') = ?",
+                [&pwl.page.id],
+                |r| r.get::<_, Option<bool>>(0),
+            )
+            .unwrap();
+        assert_eq!(carried, Some(false), "the op carries the closed state");
     }
 
     /// A page holding only its focus line is found by it. The focus write
@@ -8257,6 +8341,27 @@ mod tests {
     }
 
     #[test]
+    fn the_page_being_opened_is_never_swept_even_while_blank() {
+        // S125.144 (A16 2026-11-23): with memory open, shizumu --new-page
+        // made a blank page and switched to the page view; Page's mount
+        // swept blank pages and took the new one with them, so the window
+        // showed no new page. The sweep spares the page it is opening.
+        let db = test_db();
+        let engine = engine_for(&db);
+        let (opening, other) = {
+            let conn = db.lock().unwrap();
+            (insert_page(&conn, "2026-11-23", 3), insert_page(&conn, "2026-11-22", 1))
+        };
+        let deleted = cleanup_orphan_pages_keeping(&db, &engine, Some(&opening)).unwrap();
+        assert_eq!(deleted, 1, "the other blank page is swept as before");
+        let conn = db.lock().unwrap();
+        let left: Vec<String> = conn.prepare("SELECT id FROM pages").unwrap()
+            .query_map([], |r| r.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+        assert_eq!(left, vec![opening.clone()]);
+        assert!(!left.contains(&other));
+    }
+
+    #[test]
     fn cleanup_orphan_pages_keeps_an_image_only_page() {
         let db = test_db();
         let engine = engine_for(&db);
@@ -8928,14 +9033,14 @@ mod tests {
         // reorder_lines, save_trail_content, create_pin,
         // update_pin_status, update_pin_scope, update_pin_content,
         // delete_pin, update_pin_auto_insert, reorder_pins,
-        // set_lock_timeout, delete_focus — 33 real call sites, PLUS one
-        // for this test's own `needle` literal above (include_str! reads
-        // this whole file, itself included) = 34.
+        // set_lock_timeout, delete_focus, set_page_open — 34 real call
+        // sites, PLUS one for this test's own `needle` literal above
+        // (include_str! reads this whole file, itself included) = 35.
         // Bump both numbers (and the list above) when a new call site is
         // deliberately added; don't loosen this to a `>=`, which would
         // stop catching the regression it exists for.
         assert_eq!(
-            call_sites, 34,
+            call_sites, 35,
             "expected call count changed — update this test's count (and the \
              comment listing every wired command) if a command was added or \
              removed, don't just bump the number blind"

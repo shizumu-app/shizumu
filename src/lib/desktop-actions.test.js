@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { intentFor, captureNodes, linkFor } from "./desktop-actions.js";
+import { intentFor, captureNodes, linkFor, applyWhenReady } from "./desktop-actions.js";
 
 describe("what a launch's action means for the page", () => {
   it("opens today, a new page, a page or a pin", () => {
@@ -39,5 +39,25 @@ describe("copy link", () => {
     expect(linkFor("page", "p-1")).toBe("shizumu://page/p-1");
     expect(linkFor("pin", "n_2")).toBe("shizumu://pin/n_2");
     expect(linkFor("trail", "t")).toBeNull();
+  });
+});
+
+describe("applyWhenReady", () => {
+  const noWait = async () => {};
+  it("tries again until the editor takes the lines, and answers what it took", async () => {
+    // S125.145 on the A16 (2026-11-24): a capture sent while memory was
+    // open reached a page whose editor was still mounting, appendNodesToDoc
+    // answered 0, and the line was lost.
+    const answers = [undefined, 0, 0, 1];
+    let calls = 0;
+    const got = await applyWhenReady(() => answers[calls++], { wait: noWait });
+    expect(got).toBe(1);
+    expect(calls).toBe(4);
+  });
+  it("gives up after its tries and answers null, so the caller can say so", async () => {
+    let calls = 0;
+    const got = await applyWhenReady(() => { calls++; return 0; }, { tries: 5, wait: noWait });
+    expect(got).toBeNull();
+    expect(calls).toBe(5);
   });
 });

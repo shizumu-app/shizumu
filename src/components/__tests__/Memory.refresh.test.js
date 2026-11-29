@@ -130,4 +130,18 @@ describe("memory: the trails list", () => {
     expect(text).toContain("shizumu");
     expect(text).toContain("v0.8");
   });
+
+  it("the filters panel offers no `on page` chip, which filtered nothing", async () => {
+    // Memory.svelte showed an "on page" toggle with no predicate behind it
+    // (0.8.4 triage A7): pressing it changed no result. Until there is a
+    // real rule, the panel does not offer it.
+    const { target } = render(Memory, {});
+    for (let i = 0; i < 6; i++) { await new Promise((r) => setTimeout(r, 0)); await tick(); }
+    target.querySelector('[aria-label="open filters"]').click();
+    for (let i = 0; i < 3; i++) { await new Promise((r) => setTimeout(r, 0)); await tick(); }
+    const panel = document.querySelector(".filters-popover");
+    expect(panel, "the filters popover opened").not.toBeNull();
+    expect(panel.textContent).toContain("pinned only");
+    expect(panel.textContent).not.toMatch(/on page/);
+  });
 });

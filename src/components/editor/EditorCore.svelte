@@ -39,8 +39,8 @@
   import { parseBlockFromHtml } from "../../lib/block-clipboard.js";
   import { buildEditingExtensions } from "../../lib/render/shared-extensions.js";
   import { saveFailed, saveSucceeded, retryDelayMs, isGonePageError } from "../../lib/save-health.js";
-  import { savePageContent, saveTrailContent, createPin, getPins, attachmentAddBytes, attachmentAdd, updatePinContent } from "../../lib/api.js";
-  import { droppedFilesPlan, droppedPaths, droppedUriText, attachmentNode, isFileDrag, READONLY_DROP_NOTE } from "../../lib/editor/dropped-files.js";
+  import { savePageContent, saveTrailContent, createPin, getPins, attachmentAddBytes, attachmentAdd, updatePinContent, clipboardFilePaths } from "../../lib/api.js";
+  import { droppedFilesPlan, droppedPaths, droppedUriText, attachmentNode, isFileDrag, READONLY_DROP_NOTE, pastedFilesWay, nativeDropPoint } from "../../lib/editor/dropped-files.js";
   import { adoptsNativeSelection } from "../../lib/editor/native-selection.js";
   import { serialWrites } from "../../lib/editor/write-order.js";
   import { looksLikeMarkdown, parseAndInsert, selectionPlainText, serializeSelection } from "../../lib/markdown-clipboard.js";
@@ -454,6 +454,26 @@
             }
           }
 
+          const desktopApp = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__
+            && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+          // Files a file manager copied (0.8.4, claim 137): put where the
+          // caret is, as a drop puts them. Only the drop had been built.
+          const filesWay = pastedFilesWay(data, { desktop: desktopApp });
+          if (filesWay?.way === "files") {
+            const plan = droppedFilesPlan(data.files, { readonly });
+            if (plan) {
+              event.preventDefault();
+              if (plan.refuse) onNotice(plan.refuse);
+              else insertDroppedFiles(plan.items, null);
+              return true;
+            }
+          }
+          if (filesWay?.way === "paths") {
+            event.preventDefault();
+            insertDroppedPaths(filesWay.paths, null);
+            return true;
+          }
+
           // Image paste from clipboard
           // Files, then items: WebKitGTK may only offer the latter (image-file.js).
           const imageFile = clipboardImage(data);
@@ -462,12 +482,16 @@
             return true;
           }
           // An empty paste on the desktop app: WebKitGTK hands the page
-          // nothing for an image-only clipboard, so it is read natively
-          // (native-clipboard.js). Nothing else could be pasted from it.
-          const desktopApp = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__
-            && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-          if (pasteNeedsNativeRead(data, { desktop: desktopApp })) {
-            nativeClipboardImage().then((file) => { if (file) insertImageFile(file); });
+          // nothing for a file manager's copy or an image-only clipboard,
+          // so it is read natively: the copied files first, then the image
+          // (native-clipboard.js).
+          if (filesWay?.way === "native" || pasteNeedsNativeRead(data, { desktop: desktopApp })) {
+            event.preventDefault();
+            clipboardFilePaths()
+              .catch(() => [])
+              .then((paths) => (paths.length
+                ? insertDroppedPaths(paths, null)
+                : nativeClipboardImage().then((file) => { if (file) insertImageFile(file); })));
             return true;
           }
 
@@ -684,7 +708,26 @@
     }
   });
 
+  // Files dropped onto the window natively (Linux, 0.8.4, claim 138):
+  // WebKitGTK hands the page only the first file's link of several, so the
+  // window takes file drops itself (lib.rs drag_and_drop) and says where
+  // they landed. The drop is this editor's when its point is inside it.
+  let unlistenNativeDrop = null;
+  onMount(() => {
+    if (typeof window === "undefined" || !window.__TAURI_INTERNALS__) return;
+    import("@tauri-apps/api/webview").then(({ getCurrentWebview }) => getCurrentWebview().onDragDropEvent((event) => {
+      const p = event.payload;
+      if (!p || p.type !== "drop" || !Array.isArray(p.paths) || !p.paths.length || !editor) return;
+      const at = nativeDropPoint(p.position, window.devicePixelRatio);
+      const hit = at && document.elementFromPoint(at.x, at.y);
+      if (!hit || !editor.view.dom.contains(hit)) return;
+      if (readonly) { onNotice(READONLY_DROP_NOTE); return; }
+      insertDroppedPaths(p.paths, editor.view.posAtCoords({ left: at.x, top: at.y })?.pos ?? null);
+    })).then((u) => { unlistenNativeDrop = u; }).catch(() => {});
+  });
+
   onDestroy(() => {
+    unlistenNativeDrop?.();
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", handleHide);
     if (typeof document !== "undefined") document.removeEventListener("drop", handleStrayDrop);
     if (typeof window !== "undefined") window.removeEventListener("pagehide", handleHide);

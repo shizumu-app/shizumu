@@ -49,6 +49,27 @@ describe("WhatMattersNow keeps typed text over a stale prop", () => {
     expect(updateWhatMattersNow).toHaveBeenLastCalledWith("p1", "reading notes agate");
   });
 
+  it("a blur saves the typed focus when the parent echoes each keystroke back as the prop, as Page.svelte does", async () => {
+    // Page.svelte's onInput copies the text into page.what_matters_now, so
+    // the prop follows the typing. Read as news, that echo marked the text
+    // as already saved, and the blur (clicking the trail chip, or into the
+    // page) saved nothing: the laptop's focus never reached the database
+    // (J2.14 and J19.3 on the A16, 2026-11-22; shipped since 0.8.2).
+    const props = $state({ pageId: "p1", value: null, onInput: (t) => { props.value = t || null; } });
+    target = document.createElement("div");
+    document.body.appendChild(target);
+    instance = mount(WhatMattersNow, { target, props });
+    flushSync();
+    const input = target.querySelector("input.what-matters-input");
+
+    input.value = "next on the book selvedge";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    flushSync();
+    input.dispatchEvent(new Event("blur", { bubbles: true }));
+    await tick();
+    expect(updateWhatMattersNow).toHaveBeenLastCalledWith("p1", "next on the book selvedge");
+  });
+
   it("a real change from the other device still replaces the field", async () => {
     const props = $state({ pageId: "p1", value: "" });
     target = document.createElement("div");

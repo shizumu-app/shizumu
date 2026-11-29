@@ -18,7 +18,7 @@ use crate::sync::config::{self, SyncConfig};
 use crate::sync::keys::{DeviceKeys, UserKeys};
 use crate::sync::wire::pull::{get_blob, get_ops, RemoteOp};
 use crate::sync::wire::WireError;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 /// How many ops per GET /ops batch. Spec §5.4 caps `limit` at 500; we
 /// pick a smaller value so a single failure has less to re-pull.
@@ -206,6 +206,17 @@ pub fn run_pass(
                     stats.ops_skipped_decrypt_error += 1;
                     true
                 }
+                IngestOutcome::NoEpochKey => {
+                    // Moves the cursor like any skip, but remembers the
+                    // first seq skipped this way: when the key arrives
+                    // (rotation.rs `fetch_and_store_epoch_keys`, or a
+                    // pairing bundle) the cursor rewinds to it, and these
+                    // ops are pulled again instead of lost for good.
+                    stats.ops_skipped_decrypt_error += 1;
+                    let conn = db.lock().map_err(|e| PullError::Db(e.to_string()))?;
+                    note_skipped_for_key(&conn, seq)?;
+                    true
+                }
                 IngestOutcome::MergeFailed => {
                     // The op_log row is stored with a non-null
                     // merge_error. The batch's parked rows are retried
@@ -248,6 +259,9 @@ enum IngestOutcome {
     Stored,
     DuplicateSkipped,
     DecryptError,
+    /// No key on this device for the op's epoch (yet). No op_log row is
+    /// written, so nothing can replay it: the pull must come back for it.
+    NoEpochKey,
     /// The op_log row was written but the domain-table merge failed
     /// (handler returned Err or SkippedMalformed). The row carries a
     /// non-null `merge_error` so `replay_failed_merges` can retry.
@@ -300,7 +314,7 @@ fn ingest_one(
             op.epoch,
             op.user_seq
         );
-        return Ok(IngestOutcome::DecryptError);
+        return Ok(IngestOutcome::NoEpochKey);
     };
 
     // Fetch + decrypt — NO LOCK during this HTTP call (unless the blob was
@@ -371,6 +385,47 @@ fn ingest_one(
     } else {
         Ok(IngestOutcome::MergeFailed)
     }
+}
+
+const SKIPPED_FOR_KEY: &str = "pull_skipped_for_key_from";
+
+/// Remember the lowest user_seq skipped because this device had no key for
+/// its epoch.
+fn note_skipped_for_key(conn: &Connection, seq: i64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = CASE
+           WHEN CAST(value AS INTEGER) > CAST(excluded.value AS INTEGER) THEN excluded.value
+           ELSE value END",
+        params![SKIPPED_FOR_KEY, seq.to_string()],
+    )?;
+    Ok(())
+}
+
+/// A device just gained one or more epoch keys. If it skipped ops earlier
+/// for want of a key, move the pull cursor back to just before the first of
+/// them, so the next pass fetches them again. Ops it already holds are not
+/// downloaded twice (run_pass filters by user_seq before fetching), so the
+/// cost is one listing of the ops since then. Returns whether it rewound.
+///
+/// Before this, the first pull of a device paired after a key rotation
+/// skipped every op of the newer epochs and moved past them for good: the
+/// phone showed only the pages written before the first rotation, and
+/// waiting a day changed nothing (0.8.3 report, 2026-11-28).
+pub fn rewind_for_adopted_keys(conn: &Connection) -> rusqlite::Result<bool> {
+    let from: Option<i64> = conn
+        .query_row("SELECT value FROM settings WHERE key = ?1", params![SKIPPED_FOR_KEY], |r| r.get::<_, String>(0))
+        .optional()?
+        .and_then(|v| v.parse().ok());
+    let Some(from) = from else { return Ok(false) };
+    let cursor: i64 = conn.query_row("SELECT last_seen_user_seq FROM sync_state WHERE id = 1", [], |r| r.get(0)).unwrap_or(0);
+    let target = (from - 1).max(0);
+    if target < cursor {
+        config::set_last_seen_user_seq(conn, target)?;
+    }
+    conn.execute("DELETE FROM settings WHERE key = ?1", params![SKIPPED_FOR_KEY])?;
+    log::info!("pull: an epoch key arrived; cursor {cursor} -> {} to fetch the ops skipped without it", target.min(cursor));
+    Ok(true)
 }
 
 /// Write the received op into op_log with state='received', then
@@ -688,6 +743,68 @@ mod tests {
         // Cursor advanced.
         let cfg2 = config::load(&conn).unwrap();
         assert_eq!(cfg2.last_seen_user_seq, 5);
+    }
+
+    /// A device paired after a key rotation pulls before it holds the newer
+    /// epoch's key. It skips those ops, but when the key arrives the cursor
+    /// rewinds and the next pass fetches them: they are not lost for good
+    /// (0.8.3 report, 2026-11-28: the phone kept only the oldest days).
+    #[test]
+    fn an_op_skipped_for_a_missing_epoch_key_is_pulled_again_once_the_key_arrives() {
+        let server = MockServer::start();
+        let (uk, dk) = fresh_keys();
+        let db = test_db();
+        active_db_config(&db, &server.base_url());
+
+        let es = crate::sync::epoch::generate_epoch_secret();
+        let ek = crate::sync::epoch::epoch_keys_from_secret(&es);
+        let payload = br#"{"op":"create","page_id":"p-26"}"#;
+        let ciphertext = encrypt_op(&ek.content_master_key, &uuid::Uuid::new_v4(), payload);
+        let hash = blob_hash_hex(&ciphertext);
+
+        server.mock(|when, then| {
+            when.method(GET).path("/v1/users/u/ops").query_param("stream", "3");
+            then.status(200).json_body(json!({"ops": [], "has_more": false}));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path("/v1/users/u/ops").matches(query_lacks_stream);
+            then.status(200).json_body(json!({
+                "ops": [{
+                    "user_seq": 5, "blob_hash": &hash, "blob_size": ciphertext.len() as i64,
+                    "doc_id_ct": B64.encode([7u8; 32]), "op_kind": "page_blob", "stream_id": 1,
+                    "device_id": "peer-device", "created_at": 1715000000000_i64, "epoch": 1
+                }],
+                "has_more": false
+            }));
+        });
+        server.mock(|when, then| {
+            when.method(GET).path(format!("/v1/users/u/blobs/{hash}"));
+            then.status(200).body(ciphertext.clone());
+        });
+
+        let cfg = { let c = db.lock().unwrap(); config::load(&c).unwrap() };
+        let stats = run_pass(&db, &cfg, &uk, &dk).unwrap();
+        assert_eq!(stats.ops_received, 0, "no key for epoch 1 yet: the op cannot be read");
+        {
+            let c = db.lock().unwrap();
+            assert_eq!(config::load(&c).unwrap().last_seen_user_seq, 5, "the cursor still moves past it");
+        }
+
+        // The key arrives (a pairing bundle here; rotation.rs's fetch takes
+        // the same rewind).
+        {
+            let c = db.lock().unwrap();
+            assert_eq!(crate::sync::pair::adopt_epoch_secrets(&c, &[(1, es)]).unwrap(), 1);
+            assert_eq!(config::load(&c).unwrap().last_seen_user_seq, 4, "rewound to just before the skipped op");
+        }
+
+        let cfg = { let c = db.lock().unwrap(); config::load(&c).unwrap() };
+        let stats = run_pass(&db, &cfg, &uk, &dk).unwrap();
+        assert_eq!(stats.ops_received, 1, "the skipped op lands on the next pass");
+        let c = db.lock().unwrap();
+        let got: Vec<u8> = c.query_row("SELECT payload_blob FROM op_log WHERE user_seq = 5", [], |r| r.get(0)).unwrap();
+        assert_eq!(got, payload);
+        assert_eq!(config::load(&c).unwrap().last_seen_user_seq, 5);
     }
 
     /// An already-known user_seq (e.g. our own committed upload

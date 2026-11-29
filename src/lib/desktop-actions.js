@@ -64,3 +64,17 @@ export function linkFor(kind, id) {
   if ((kind !== "page" && kind !== "pin") || !id) return null;
   return `shizumu://${kind}/${encodeURIComponent(id)}`;
 }
+
+/** A launch's ask applied once the editor can take it: `apply` is tried
+ *  until it answers something truthy (what it took), `tries` times `every`
+ *  ms apart, then null. A page opened from memory mounts its editor after
+ *  the page itself, and an ask applied before that went nowhere: a capture
+ *  sent while memory was open was lost (S125.145, A16 2026-11-24). */
+export async function applyWhenReady(apply, { tries = 30, every = 100, wait = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  for (let i = 0; i < tries; i++) {
+    const got = await apply();
+    if (got) return got;
+    if (i < tries - 1) await wait(every);
+  }
+  return null;
+}

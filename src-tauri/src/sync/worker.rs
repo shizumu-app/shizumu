@@ -379,6 +379,20 @@ pub fn tick(
         Err(e) => log::warn!("sync tick: pending_object_upload check failed: {e}"),
     }
 
+    // Relay deletes an un-sync still owes (relay_deletes_owed, 0.8.4): a
+    // plain DB read first, so a tick with none owed does no HTTP. Each is
+    // retried with the upload's backoff until the relay takes it.
+    if let (Some(base_url), Some(user_id)) = (cfg.relay_url.clone(), cfg.user_id.clone()) {
+        let now = crate::attachments::backfill::now_ms();
+        match crate::attachments::commands::retry_relay_deletes_with(db, now, |key| {
+            crate::sync::wire::attachment_object::delete_attachment(&base_url, device_keys, &user_id, key).map(|_| ())
+        }) {
+            Ok(0) => {}
+            Ok(n) => log::info!("sync tick: the relay took {n} owed delete(s)"),
+            Err(e) => log::warn!("sync tick: owed relay deletes: {e}"),
+        }
+    }
+
     match upload::run_pass(db, &cfg, user_keys, device_keys) {
         Ok(stats) => {
             if stats.ops_posted > 0 {

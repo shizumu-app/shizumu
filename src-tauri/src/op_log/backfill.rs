@@ -159,7 +159,7 @@ pub fn run(db: &Db, engine: &OpLog) -> Result<usize, String> {
         let state = run_batch(db, engine, 1000)?;
         total += state.processed;
         if state.done {
-            return Ok(total);
+            return Ok(total + backfill_closed_pages(db, engine)?);
         }
     }
 }
@@ -169,6 +169,36 @@ pub fn run(db: &Db, engine: &OpLog) -> Result<usize, String> {
 /// queries on the shared DB mutex. Returns immediately. Failures are
 /// logged at warn-level; the thread exits without retrying so a
 /// persistent fault doesn't busy-spin.
+/// Pages closed before 0.8.4 send their state once (promise #108): migration
+/// 003 wrote `is_open`, and no op carried it until `set_page_open`. A page
+/// whose state already travelled (`hlc_open` stamped) is left. Its own key in
+/// op_log_meta, so a device whose main backfill finished long ago still runs
+/// it, and a start-over (which clears op_log_meta) runs it again.
+pub fn backfill_closed_pages(db: &Db, engine: &OpLog) -> Result<usize, String> {
+    const KEY: &str = "closed_pages_backfilled";
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    let done: Option<String> = conn
+        .query_row("SELECT value FROM op_log_meta WHERE key = ?", params![KEY], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if done.as_deref() == Some("true") {
+        return Ok(0);
+    }
+    let ids: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT id FROM pages WHERE is_open = 0 AND hlc_open = 0")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        rows.filter_map(Result::ok).collect()
+    };
+    for id in &ids {
+        emit_page(engine, &conn, id, "set_page_open", serde_json::json!({ "open": false }));
+    }
+    conn.execute("INSERT OR REPLACE INTO op_log_meta (key, value) VALUES (?, 'true')", params![KEY])
+        .map_err(|e| e.to_string())?;
+    Ok(ids.len())
+}
+
 pub fn run_background(db: Db, engine: OpLog) {
     std::thread::spawn(move || {
         const BATCH: usize = 100;
@@ -177,6 +207,9 @@ pub fn run_background(db: Db, engine: OpLog) {
                 Ok(state) => {
                     if state.done {
                         log::info!("op_log backfill complete");
+                        if let Err(e) = backfill_closed_pages(&db, &engine) {
+                            log::warn!("closed pages backfill failed (silent): {e}");
+                        }
                         return;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(10));
@@ -634,5 +667,35 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 1, "each lineage backfilled exactly once");
         }
+    }
+
+    /// Pages closed before 0.8.4 (migration 003 wrote is_open, no op ever
+    /// carried it) send their state once, so the other device closes them
+    /// too (promise #108). A page whose state already travelled is left.
+    #[test]
+    fn closed_pages_send_their_state_once() {
+        let db = test_db();
+        let engine = make_engine(&db);
+        let (closed, open, stamped) = {
+            let conn = db.lock().unwrap();
+            let closed = insert_page(&conn, "2026-11-04", 1);
+            let open = insert_page(&conn, "2026-11-05", 1);
+            let stamped = insert_page(&conn, "2026-11-06", 1);
+            conn.execute("UPDATE pages SET is_open = 0 WHERE id IN (?, ?)", params![&closed, &stamped]).unwrap();
+            conn.execute("UPDATE pages SET hlc_open = 5 WHERE id = ?", params![&stamped]).unwrap();
+            (closed, open, stamped)
+        };
+        run(&db, &engine).unwrap();
+        let closes = |id: &str| -> i64 {
+            db.lock().unwrap().query_row(
+                "SELECT COUNT(*) FROM op_log WHERE json_extract(CAST(payload_blob AS TEXT), '$.op') = 'set_page_open'
+                   AND json_extract(CAST(payload_blob AS TEXT), '$.page_id') = ?
+                   AND json_extract(CAST(payload_blob AS TEXT), '$.fields.open') = 0", params![id], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(closes(&closed), 1, "a closed page sends its state");
+        assert_eq!(closes(&open), 0, "an open page sends nothing");
+        assert_eq!(closes(&stamped), 0, "a page whose state already travelled is left");
+        run(&db, &engine).unwrap();
+        assert_eq!(closes(&closed), 1, "and only once");
     }
 }

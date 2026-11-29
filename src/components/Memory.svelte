@@ -98,12 +98,10 @@
   let dateChosen = $state(false);
   let todayStr = $state(getLocalDateStr());
 
-  // "on page" filter — Phase-A consolidated filters panel slot. Wiring to a
-  // real on-page predicate lands in a later phase; for now this is an
-  // inert toggle that only surfaces when no trail is scoped, so the panel
-  // section renders cleanly without affecting query results.
-  let onPageOnly = $state(false);
-  let onPageCount = $state(undefined);
+  // "on page" filter: the panel slot stays, but nothing offers it. It was a
+  // toggle with no predicate behind it (pressing it changed no result), so
+  // memory does not show it until there is a real rule (0.8.4 triage A7).
+  const onPageOnly = false;
 
   // keyboard nav
   let focusedIdx = $state(-1);
@@ -404,7 +402,6 @@
     filters = emptyFilters();
     dateFilter = null;
     sort = "date";
-    onPageOnly = false;
     searchQuery = "";
     searchResults = null;
     matchingIds = null;
@@ -509,7 +506,6 @@
     else if (id === "date") { dateFilter = null; dateChosen = true; }
     else if (id === "sort") sort = "date";
     else if (id === "pinned") filters = { ...filters, pinned: false };
-    else if (id === "onPage") onPageOnly = false;
   }
 
   // ── pins-mode helpers ──────────────────────────────────────────────────
@@ -1046,8 +1042,7 @@
       onDateChange={(f) => { dateFilter = f; dateChosen = true; }}
       {sort} onSortChange={(s) => (sort = s)}
       pinned={filters.pinned} {togglePinned}
-      showOnPage={onPageOnly} onPageToggle={lineageId == null ? () => (onPageOnly = !onPageOnly) : undefined}
-      onPageCount={onPageCount}
+      showOnPage={false}
       {activeFilters} clearAll={clearAllFilters}
       untrailedSentinel={UNTRAILED}
       showTrailNav={isPhone}

@@ -1,0 +1,11 @@
+-- A page's closed state syncs (0.8.4, promise #108).
+--
+-- `is_open` had no op: only migration 003 ever wrote it, so a page closed on
+-- one device stayed open on the other, which offered it as an earlier page
+-- to edit. `set_page_open` now carries it, last-write-wins on its own stamp
+-- like the page's other fields (migration 029).
+--
+-- Every row starts at 0, so the first op for the field lands, whatever its
+-- HLC. The pages closed before this migration send their state once, from
+-- op_log::backfill (backfill_closed_pages).
+ALTER TABLE pages ADD COLUMN hlc_open INTEGER NOT NULL DEFAULT 0;

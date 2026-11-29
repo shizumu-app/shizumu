@@ -288,7 +288,9 @@ fn apply_attachment_payload(
 /// `global_shortcut` and `ui_scale` joined in 0.8.3: each machine has its
 /// own keys taken and its own screen, so neither follows the account
 /// (claim 32: the body size syncs, the interface size stays the device's).
-pub const LOCAL_ONLY_SETTINGS: &[&str] = &["sync_revoked", "snapshot_last_seq", "encryption_enabled", "global_shortcut", "ui_scale"];
+/// `start_at_login` joined in 0.8.4: the flatpak's record of what the
+/// desktop's Background portal granted, a fact about one login (claim 154).
+pub const LOCAL_ONLY_SETTINGS: &[&str] = &["sync_revoked", "snapshot_last_seq", "encryption_enabled", "global_shortcut", "ui_scale", "start_at_login"];
 
 /// Call-site sugar for setting mutations. No-ops for keys in
 /// `LOCAL_ONLY_SETTINGS` — those never leave this device (see its doc

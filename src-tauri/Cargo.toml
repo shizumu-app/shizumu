@@ -1,6 +1,6 @@
 [package]
 name = "shizumu"
-version = "0.8.3"
+version = "0.8.4"
 description = "write to think. pin what matters. the rest sinks."
 authors = []
 license = "Apache-2.0"
@@ -127,7 +127,13 @@ ndk-context = "0.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "4", default-features = false, features = ["tokio"] }
-tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+# login_entry.rs: the Background portal's answer, read as a stream (both
+# already in Cargo.lock through zbus, so the flatpak's sources are unchanged).
+futures-util = "0.3"
+# desktop.rs clipboard_file_paths: a file manager's copy, read through GTK's
+# clipboard (already in Cargo.lock through tauri).
+gtk = "0.18"
 # Direct webkit2gtk access for the on_permission_request hook on the
 # main webview — used to auto-grant camera permission so getUserMedia
 # (QR scanner) works without an engine-level prompt that the webkit2gtk

@@ -26,9 +26,8 @@
 //!
 //! Prints `{"id": "<page id>", "date": "...", "page_number": n}`.
 //!
-//! `--closed` sets `is_open = 0` on this device only: the column has no
-//! sync op (only migration 003 ever wrote it), so the other device holds
-//! the page open. That is the app's behaviour, and the rig does not hide it.
+//! `--closed` closes the page through `set_page_open`, as the app does since
+//! 0.8.4: the row and its op, so the other device closes it too (#108).
 
 use rusqlite::{params, Connection};
 use serde_json::json;
@@ -50,6 +49,7 @@ fn run() -> Result<(), String> {
     let mut pins: Vec<String> = Vec::new();
     let mut closed = false;
     let mut clear_like: Option<String> = None;
+    let mut delete: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or_else(|| format!("{a} needs a value"));
@@ -61,10 +61,27 @@ fn run() -> Result<(), String> {
             "--pin" => pins.push(val()?),
             "--closed" => closed = true,
             "--clear-like" => clear_like = Some(val()?),
+            // Pages a scene made, deleted as the app deletes one (its synced
+            // op), and nothing written: a scenario's undo (S125, 2026-11-23).
+            "--delete" => delete.push(val()?),
             other => return Err(format!("unknown argument {other}")),
         }
     }
     let db_path = db_path.ok_or("--db is required")?;
+    if !delete.is_empty() {
+        let conn = Connection::open(&db_path).map_err(|e| format!("open {db_path}: {e}"))?;
+        conn.busy_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
+        let engine: op_log::OpLog = Arc::new(op_log::OpLogEngine::load(&conn).map_err(|e| e.to_string())?);
+        let mut deleted = 0usize;
+        for id in &delete {
+            if commands::delete_page_rows(&conn, id)? > 0 {
+                engine.try_apply(&conn, commands::delete_page_op(id));
+                deleted += 1;
+            }
+        }
+        println!("{}", json!({ "deleted": deleted }));
+        return Ok(());
+    }
     let date = date.ok_or("--date is required")?;
     if chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").is_err() {
         return Err(format!("--date {date} is not YYYY-MM-DD"));
@@ -129,9 +146,11 @@ fn run() -> Result<(), String> {
         let conn = db.lock().map_err(|e| e.to_string())?;
         op_log::emit_page(&engine, &conn, &page.id, "save_page_content", json!({ "content_json": &content }));
         commands::emit_pin_cache_changes(&engine, &conn, &pin_changes);
-        if closed {
-            conn.execute("UPDATE pages SET is_open = 0 WHERE id = ?", params![&page.id]).map_err(|e| e.to_string())?;
-        }
+    }
+    // Closed as the app closes a page since 0.8.4: the row and its op, so the
+    // other device follows (promise #108).
+    if closed {
+        commands::set_page_open_inner(&db, &engine, &page.id, false)?;
     }
     println!("{}", json!({ "id": page.id, "date": page.date, "page_number": page.page_number, "cleared": cleared }));
     Ok(())

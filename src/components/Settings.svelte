@@ -2,7 +2,7 @@
   import { onMount, onDestroy, tick } from "svelte";
   import { earlierEdits, earlierEditsAllowed, setEarlierEdits } from "../lib/earlier-edits-flag.js";
   import { accelFromKey, accelLabel } from "../lib/shortcut-accel.js";
-  import { getGlobalShortcut, setGlobalShortcut, getStartAtLogin, setStartAtLogin } from "../lib/api.js";
+  import { getGlobalShortcut, setGlobalShortcut, getStartAtLogin, setStartAtLogin, captureKeys } from "../lib/api.js";
   import { EARLIER_EDITS_NOTE } from "../shell/settings-model.js";
   import { setSetting, getSetting, setCloseToTray, deleteAllData, syncStatus, opLogStats, syncFlushNow, checkEncryptionStatus, exportPagesGui, backupDatabaseGui, sendNotification, setLockTimeout } from "../lib/api.js";
   import { wipeReadiness, mayWipeNow } from "../lib/wipe-readiness.js";
@@ -187,18 +187,35 @@
   let shortcutNote = $state("");
   let startAtLogin = $state(false);
 
+  // While recording, the keyboard is shizumu's (desktop.rs capture_keys):
+  // keys another app holds as its shortcut reach the row, which can then say
+  // so. It is let go once the keys are read, on Escape, when settings close,
+  // and after CAPTURE_MS whatever happens, so a lost grab never keeps the
+  // keyboard from the rest of the desktop.
+  const CAPTURE_MS = 15000;
+  let captureTimer = null;
+  function endRecording() {
+    shortcutRecording = false;
+    clearTimeout(captureTimer);
+    captureTimer = null;
+    captureKeys(false).catch(() => {});
+  }
   function recordShortcut() {
     shortcutNote = "press the keys…";
     shortcutRecording = true;
+    captureKeys(true).catch(() => {});
+    clearTimeout(captureTimer);
+    captureTimer = setTimeout(() => { if (shortcutRecording) { endRecording(); shortcutNote = ""; } }, CAPTURE_MS);
   }
+  $effect(() => () => { if (captureTimer !== null) endRecording(); });
   async function onShortcutKey(e) {
     if (!shortcutRecording) return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.key === "Escape") { shortcutRecording = false; shortcutNote = ""; return; }
+    if (e.key === "Escape") { endRecording(); shortcutNote = ""; return; }
     const got = accelFromKey(e);
     if (got.wait) return;
-    shortcutRecording = false;
+    endRecording();
     if (got.refuse) { shortcutNote = got.refuse; return; }
     await applyShortcut(got.accel);
   }

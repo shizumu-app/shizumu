@@ -438,8 +438,14 @@ fn merge_page(
                 // after the delete was issued keeps living there. Without
                 // this the deleting device refused that very edit for a page
                 // it no longer had, and the two devices disagreed for good.
+                // Writing means words: an empty save (an editor flush on the
+                // device that held the page open when it was deleted) is not
+                // an edit, and raising the page on it brought it back blank
+                // on both devices (S3's proves, 2 November). The delete arm
+                // below applies the same rule, so the two agree it is gone.
                 let written_after_user_delete =
-                    user_delete_hlc(conn, page_id).is_some_and(|t| hlc_ts > t);
+                    user_delete_hlc(conn, page_id).is_some_and(|t| hlc_ts > t)
+                        && !crate::sync::snapshot::is_blank_doc(Some(content));
                 let resurrect = missing
                     && (gc_guess_disproved || written_after_user_delete)
                     && not_superseded;
@@ -492,6 +498,21 @@ fn merge_page(
             rearm_swept_attachments(conn, content);
             reindex_page_and_refs(conn, page_id);
             Ok(MergeOutcome::Applied)
+        }
+        "set_page_open" => {
+            // A page's closed state (0.8.4, promise #108): last-write-wins on
+            // its own stamp, as the page's other fields. It can arrive before
+            // the page's create, so the row is made first (stamps at 0).
+            let open = fields.get("open").and_then(|v| v.as_bool()).unwrap_or(true);
+            ensure_page_exists(conn, page_id, hlc_ts)?;
+            let n = conn.execute(
+                "UPDATE pages
+                   SET is_open = ?, updated_at = ?, hlc_open = ?,
+                       applied_hlc_ts = MAX(applied_hlc_ts, ?)
+                 WHERE id = ? AND hlc_open <= ?",
+                params![if open { 1 } else { 0 }, &now, hlc_ts, hlc_ts, page_id, hlc_ts],
+            )?;
+            Ok(if n == 0 { MergeOutcome::SkippedStaleHlc } else { MergeOutcome::Applied })
         }
         "update_what_matters_now" | "update_what_shifted" => {
             // Last-write-wins by HLC, like the page's other scalar fields.
@@ -586,6 +607,18 @@ fn merge_page(
 
 /// Auto-create a page row if it doesn't exist. Used when a content op
 /// arrives before the corresponding create op (out-of-order delivery).
+/// A page with no focus line and nothing written on it (2 November's blank
+/// pages): a newer touch of such a page is not writing a delete must spare.
+fn page_holds_nothing(conn: &Connection, page_id: &str) -> rusqlite::Result<bool> {
+    let row: Option<(Option<String>, Option<String>)> = conn
+        .query_row("SELECT what_matters_now, content_json FROM pages WHERE id = ?", params![page_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    Ok(match row {
+        None => false,
+        Some((focus, content)) => focus.as_deref().map_or(true, |f| f.trim().is_empty()) && crate::sync::snapshot::is_blank_doc(content.as_deref()),
+    })
+}
+
 fn ensure_page_exists(conn: &Connection, page_id: &str, hlc_ts: i64) -> rusqlite::Result<()> {
     // Not a page the writer deleted after this op: the caller's UPDATE then
     // matches nothing and reports the op stale.
@@ -1399,7 +1432,9 @@ fn merge_tombstone(
             let Some(page_id) = payload.get("page_id").and_then(|v| v.as_str()) else {
                 return Ok(MergeOutcome::SkippedMalformed);
             };
-            if !row_is_stalable(conn, "pages", page_id, hlc_ts)? {
+            // Newer writing keeps the page; a newer touch that wrote nothing
+            // (no focus line, a blank doc) does not, as on the deleting device.
+            if !row_is_stalable(conn, "pages", page_id, hlc_ts)? && !page_holds_nothing(conn, page_id)? {
                 return Ok(MergeOutcome::SkippedStaleHlc);
             }
             crate::commands::delete_page_rows(conn, page_id).map_err(MergeError::Db)?;
@@ -3297,8 +3332,8 @@ mod tests {
         let db = test_db();
         let conn = db.lock().unwrap();
         conn.execute(
-            "INSERT INTO pages (id, date, page_number, created_at, updated_at, applied_hlc_ts)
-             VALUES ('p-live', '2026-10-01', 1, '0', '0', 100)",
+            "INSERT INTO pages (id, date, page_number, what_matters_now, created_at, updated_at, applied_hlc_ts)
+             VALUES ('p-live', '2026-10-01', 1, 'the beds before frost', '0', '0', 100)",
             [],
         )
         .unwrap();
@@ -3309,6 +3344,25 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM pages WHERE id='p-live'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1, "a stale delete must not erase newer writing");
+    }
+
+    /// The other side of the 2 November blank pages: the device that held a
+    /// page open saved it once more, empty, after the delete was issued. An
+    /// empty save is not writing, so the delete still takes the page, and the
+    /// deleting device (which refuses to raise it on that same save) agrees.
+    #[test]
+    fn delete_page_takes_a_page_whose_only_newer_touch_wrote_nothing() {
+        let db = test_db();
+        let conn = db.lock().unwrap();
+        conn.execute(
+            "INSERT INTO pages (id, date, page_number, content_json, created_at, updated_at, applied_hlc_ts)
+             VALUES ('p-blank', '2026-11-02', 1, '{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}', '0', '0', 150)",
+            [],
+        )
+        .unwrap();
+        let del = json!({"op":"delete_page","page_id":"p-blank","hlc_ts": 100_i64});
+        assert_eq!(apply(&conn, "tombstone", &serde_json::to_vec(&del).unwrap()).unwrap(), MergeOutcome::Applied);
+        assert_eq!(rows(&conn, "pages", "p-blank"), 0);
     }
 
     /// page_yjs with a valid yjs update against an existing page row
@@ -5714,5 +5768,102 @@ mod tests {
         .unwrap();
 
         assert_eq!(gc_swept_of(&conn, hash), 0);
+    }
+
+    // ── a page's closed state syncs (0.8.4, promise #108) ────────────────
+    // is_open had no op: a page closed on one device stayed open on the
+    // other, which offered it as an earlier page to edit (S3.108, A16).
+
+    fn is_open_of(conn: &Connection, id: &str) -> i64 {
+        conn.query_row("SELECT is_open FROM pages WHERE id = ?", [id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_closed_page_arrives_closed() {
+        let db = test_db();
+        let conn = db.lock().unwrap();
+        conn.execute("INSERT INTO pages (id, date, page_number, is_open, created_at, updated_at) VALUES ('pg-c', '2026-11-04', 1, 1, '0', '0')", []).unwrap();
+        let op = json!({"op": "set_page_open", "page_id": "pg-c", "fields": {"open": false}, "hlc_ts": 100_i64});
+        assert_eq!(apply(&conn, "page_blob", &serde_json::to_vec(&op).unwrap()).unwrap(), MergeOutcome::Applied);
+        assert_eq!(is_open_of(&conn, "pg-c"), 0);
+    }
+
+    #[test]
+    fn an_older_open_does_not_undo_a_newer_close_and_other_fields_do_not_block_it() {
+        let db = test_db();
+        let conn = db.lock().unwrap();
+        conn.execute("INSERT INTO pages (id, date, page_number, is_open, created_at, updated_at) VALUES ('pg-d', '2026-11-04', 1, 1, '0', '0')", []).unwrap();
+        // A newer focus edit must not block the close: the stamps are per field.
+        let focus = json!({"op": "update_what_matters_now", "page_id": "pg-d", "fields": {"text": "the last shift"}, "hlc_ts": 300_i64});
+        apply(&conn, "page_blob", &serde_json::to_vec(&focus).unwrap()).unwrap();
+        let close = json!({"op": "set_page_open", "page_id": "pg-d", "fields": {"open": false}, "hlc_ts": 200_i64});
+        assert_eq!(apply(&conn, "page_blob", &serde_json::to_vec(&close).unwrap()).unwrap(), MergeOutcome::Applied);
+        assert_eq!(is_open_of(&conn, "pg-d"), 0);
+        // An older reopen arriving late is refused.
+        let reopen = json!({"op": "set_page_open", "page_id": "pg-d", "fields": {"open": true}, "hlc_ts": 150_i64});
+        apply(&conn, "page_blob", &serde_json::to_vec(&reopen).unwrap()).unwrap();
+        assert_eq!(is_open_of(&conn, "pg-d"), 0, "the newer close stands");
+        // A newer reopen lands.
+        let reopen2 = json!({"op": "set_page_open", "page_id": "pg-d", "fields": {"open": true}, "hlc_ts": 400_i64});
+        apply(&conn, "page_blob", &serde_json::to_vec(&reopen2).unwrap()).unwrap();
+        assert_eq!(is_open_of(&conn, "pg-d"), 1);
+    }
+
+    #[test]
+    fn a_close_that_arrives_before_its_page_still_holds() {
+        let db = test_db();
+        let conn = db.lock().unwrap();
+        let close = json!({"op": "set_page_open", "page_id": "pg-e", "fields": {"open": false}, "hlc_ts": 100_i64});
+        apply(&conn, "page_blob", &serde_json::to_vec(&close).unwrap()).unwrap();
+        assert_eq!(is_open_of(&conn, "pg-e"), 0);
+    }
+
+    // ── the blank pages of 2 November (0.8.4 hand check) ─────────────────
+    // During the first two proves of S3, a page with no focus and no words
+    // appeared on 2 November on both devices. The rig wrote a page, deleted
+    // it behind the running app, and wrote the next. These replay a device's
+    // pull from the start over a page that was deleted, and ask that no page
+    // ever comes back without its focus and its words.
+
+    fn blank_pages(conn: &Connection) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM pages WHERE COALESCE(what_matters_now, '') = '' AND COALESCE(content_json, '') IN ('', '{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}')",
+            [], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn a_pull_replayed_from_the_start_never_brings_back_a_deleted_page_blank() {
+        let db = test_db();
+        let conn = db.lock().unwrap();
+        let stream = [
+            ("c1", "page_blob", 50_i64, json!({"op":"create_new_page","page_id":"pgd","hlc_ts":50,"fields":{"date":"2026-11-02","page_number":1}})),
+            ("f1", "page_blob", 60, json!({"op":"update_what_matters_now","page_id":"pgd","hlc_ts":60,"fields":{"text":"the long night on ward six"}})),
+            ("s1", "page_blob", 70, json!({"op":"save_page_content","page_id":"pgd","hlc_ts":70,"fields":{"content_json":"{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\",\"content\":[{\"type\":\"text\",\"text\":\"the power went twice\"}]}]}"}})),
+            ("d1", "tombstone", 100, json!({"op":"delete_page","page_id":"pgd","hlc_ts":100})),
+        ];
+        // The first pull, then the same pull from the start, twice.
+        for _ in 0..3 {
+            for (id, kind, hlc, payload) in &stream {
+                conn.execute("INSERT OR IGNORE INTO op_log (op_id, op_kind, doc_id, payload_blob, hlc_ts, device_id, state, applied_at, created_at) VALUES (?, ?, 'pgd', ?, ?, '', 'committed', 't', 't')",
+                    params![id, kind, payload.to_string().into_bytes(), hlc]).unwrap();
+                apply(&conn, kind, payload.to_string().as_bytes()).unwrap();
+            }
+            assert_eq!(rows(&conn, "pages", "pgd"), 0, "the deleted page stays deleted");
+            assert_eq!(blank_pages(&conn), 0, "and no page comes back blank");
+        }
+    }
+
+    #[test]
+    fn an_empty_save_from_the_device_that_held_the_page_open_does_not_bring_it_back_blank() {
+        // The device that held the page open saves it once more after the
+        // delete (an editor flush on switching away), with nothing on it: a
+        // newer save than the delete, carrying no words and no focus.
+        let db = test_db();
+        let conn = db.lock().unwrap();
+        log_op(&conn, "c1", "page_blob", 50, json!({"op":"create_new_page","page_id":"pgd","fields":{"date":"2026-11-02","page_number":1}}));
+        log_op(&conn, "d1", "tombstone", 100, json!({"op":"delete_page","page_id":"pgd"}));
+        let flush = json!({"op":"save_page_content","page_id":"pgd","hlc_ts":150,"fields":{"content_json":"{\"type\":\"doc\",\"content\":[{\"type\":\"paragraph\"}]}"}});
+        apply(&conn, "page_blob", flush.to_string().as_bytes()).unwrap();
+        assert_eq!(blank_pages(&conn), 0, "an empty save is not an edit: it must not raise a deleted page blank");
     }
 }

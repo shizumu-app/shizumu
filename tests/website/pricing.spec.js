@@ -93,11 +93,11 @@ test.describe("pricing", () => {
   test("while payments are off, founding holds a seat by email and sells nothing", async ({ page }) => {
     await page.goto("/pricing");
     const card = plan(page, "founding");
-    await expect(card).toContainText("opens at 1.0");
+    await expect(card).toContainText("not open yet");
     await expect(card.locator('form input[name="tag"][value="founding"]')).toHaveCount(1);
     await expect(card.locator('form input[type="email"]')).toBeVisible();
-    // no checkout anywhere: nothing is sold before 1.0
-    await expect(page.locator('a[href*="dodopayments"]')).toHaveCount(0);
+    // no checkout anywhere: nothing is sold while payments are off
+    await expect(page.locator('a[href*="lemonsqueezy"]')).toHaveCount(0);
     // no remaining-places count either: there is no data source for one
     await expect(card).not.toContainText(/left|remaining/i);
   });

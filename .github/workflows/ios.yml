@@ -794,12 +794,44 @@ jobs:
           chmod 600 ~/private_keys/AuthKey_"$ASC_KEY_ID".p8
 
           # --output-format json keeps altool's own progress chatter, which can
-          # echo back parts of the request, out of a public log.
+          # echo back parts of the request, out of a public log. The answer
+          # goes to a file and is READ, not trusted by exit code: on 0.8.3's
+          # tag run this step passed while Apple received nothing (an expired
+          # agreement). altool-verdict prints Apple's own words and fails the
+          # step unless the answer says plainly that the upload was taken.
+          set +e
           xcrun altool --upload-app -f "$IPA" -t ios \
             --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" \
-            --output-format json
-
+            --output-format json > "$RUNNER_TEMP/altool.json" 2> "$RUNNER_TEMP/altool.err"
+          code=$?
+          set -e
           rm -f ~/private_keys/AuthKey_"$ASC_KEY_ID".p8
+          echo "altool exited $code"
+          node scripts/release/altool-verdict.mjs "$RUNNER_TEMP/altool.json"
+
+      - name: Hand the build to TestFlight testers
+        # Tag runs only: a dispatch is a test build nobody outside should get.
+        # Until 0.8.4 this was the owner's hand step after every release
+        # (group, what to test, submit for beta review). Waits for Apple to
+        # finish processing (up to an hour). Exits 4 when the build's export
+        # compliance is unanswered: that answer stays the owner's, and the
+        # log prints the command to finish once it is given.
+        if: steps.gate.outputs.signed == 'true' && steps.asc.outputs.upload == 'true' && startsWith(github.ref, 'refs/tags/v')
+        timeout-minutes: 70
+        env:
+          ASC_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
+          TAG: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+          ON_MIRROR: ${{ github.repository == 'shizumu-app/shizumu' }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          BUILD_NUMBER="$RUN_NUMBER"
+          if [ "$ON_MIRROR" = "true" ]; then BUILD_NUMBER=$((RUN_NUMBER + 1000)); fi
+          node scripts/release/asc.mjs testflight --version "$VERSION" --build "$BUILD_NUMBER" \
+            --metainfo src-tauri/resources/app.shizumu.Shizumu.metainfo.xml
 
       - name: Tear down the build keychain
         # Runs even on failure. The runner is ephemeral, so this is belt and

@@ -235,6 +235,11 @@ pub fn fetch_and_store_epoch_keys(
         if have_it {
             config::set_current_epoch(&conn, relay_epoch).map_err(|e| e.to_string())?;
         }
+        // A key that arrives after the pull already skipped its ops must
+        // bring those ops back (pull.rs `rewind_for_adopted_keys`).
+        if stored > 0 {
+            crate::sync::pull::rewind_for_adopted_keys(&conn).map_err(|e| e.to_string())?;
+        }
     }
     Ok(stored)
 }

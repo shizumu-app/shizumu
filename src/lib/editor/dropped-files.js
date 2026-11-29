@@ -96,3 +96,54 @@ export function isFileDrag(types) {
   const list = types ? Array.from(types) : [];
   return list.includes("Files") || list.includes("text/uri-list");
 }
+
+/** The types a file manager's copy is offered as. */
+const FILE_LIST_TYPES = ["text/uri-list", "x-special/gnome-copied-files"];
+
+/**
+ * What a paste carries as files (0.8.4, story desktop-file-drop claim 137:
+ * "copies the packing list in the file manager and pastes it onto the
+ * line"). Only the drop was ever built; a file manager's copy pasted onto
+ * the page made nothing.
+ * - "files": the webview handed over files and one is not an image (an
+ *   image alone keeps the image paste's own path);
+ * - "paths": the paste is file links and nothing else (a sentence that
+ *   names a file stays writing);
+ * - "native": on the desktop app, a paste handed over empty, or naming a
+ *   file list it left empty, as WebKitGTK does (its drop does the same,
+ *   droppedUriText): the system clipboard is read (clipboard_file_paths);
+ * - null: not files; the editor's other paste paths take it.
+ * @param {{ types?: ArrayLike<string>, files?: ArrayLike<any>, items?: ArrayLike<any>, getData?: (t: string) => string } | null} data
+ * @param {{ desktop: boolean }} where
+ */
+export function pastedFilesWay(data, { desktop }) {
+  if (!data) return null;
+  const files = data.files ? Array.from(data.files) : [];
+  if (files.some((f) => !isInsertableImage(f))) return { way: "files" };
+  if (files.length) return null;
+  const get = (t) => { try { return data.getData?.(t) || ""; } catch { return ""; } };
+  const text = get("text/uri-list") || get("text/plain");
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+  if (lines.length && lines.every((l) => /^file:\/\//i.test(l))) return { way: "paths", paths: droppedPaths(text) };
+  if (!desktop) return null;
+  const types = data.types ? Array.from(data.types) : [];
+  const empty = types.length === 0 && files.length === 0 && (!data.items || data.items.length === 0);
+  if (empty || (types.some((t) => FILE_LIST_TYPES.includes(t)) && !text)) return { way: "native" };
+  return null;
+}
+
+/**
+ * Where a native drop (Tauri's drag-drop event, its position in physical
+ * pixels of the window) lands, in the page's CSS pixels. On Linux the
+ * window takes file drops natively (0.8.4): WebKitGTK hands the page only
+ * the first file's link of several (claim 138, measured 2026-11-23: three
+ * files dropped, one link in text/html, text/uri-list empty).
+ * @param {{ x: number, y: number } | null | undefined} position
+ * @param {number} devicePixelRatio
+ * @returns {{ x: number, y: number } | null}
+ */
+export function nativeDropPoint(position, devicePixelRatio) {
+  if (!position || typeof position.x !== "number" || typeof position.y !== "number") return null;
+  const scale = devicePixelRatio > 0 ? devicePixelRatio : 1;
+  return { x: Math.round(position.x / scale), y: Math.round(position.y / scale) };
+}

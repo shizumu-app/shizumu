@@ -335,8 +335,11 @@
     border-color: transparent;
   }
 
+  /* The count takes its chip's own colour. It was faded to 0.8, which put
+     it under the 4.5:1 bar in every tone (visual-phone.mjs on the A16,
+     2026-11-25: 3.44 to 4.18). */
   .pins-chip-count {
-    opacity: 0.8;
+    color: inherit;
   }
 
   /* The row's worded actions sit under it, left-aligned with the title,

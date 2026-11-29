@@ -413,6 +413,13 @@ pub fn apply(conn: &mut Connection, s: &Snapshot) -> Result<usize, String> {
                 .map_err(|e| format!("{t}: {e}"))?;
         }
     }
+    // pages_fts has no trigger: every other write path reindexes the page it
+    // wrote, and a page that lands here would stay unsearchable until edited.
+    if let Some(rows) = s.tables.get("pages") {
+        for id in rows.iter().filter_map(|r| r.get("id").and_then(Value::as_str)) {
+            crate::search::reindex_page(&tx, id);
+        }
+    }
     // Upsert rather than plain UPDATE: a device that reaches `apply` via
     // `bootstrap` already has a `sync_state` row (its `cfg` was loaded to
     // get here), but a caller that applies a snapshot directly — as the
@@ -842,6 +849,25 @@ mod tests {
         // — not as a separate later write the caller might crash between.
         let cursor = crate::sync::config::load(&c).unwrap().last_seen_user_seq;
         assert_eq!(cursor, 77);
+    }
+
+    /// A device that joins from a snapshot can search the pages it brought.
+    /// pages_fts is a plain FTS5 table with no trigger, so a page inserted
+    /// here and never edited stayed out of search for good (A16, 2026-11-29:
+    /// every page from before the snapshot opened fine and searched as nothing).
+    #[test]
+    fn a_page_that_arrives_in_a_snapshot_can_be_searched() {
+        let src = test_db();
+        let snap = {
+            let c = src.lock().unwrap();
+            seed(&c);
+            capture(&c, 77).unwrap()
+        };
+        let dst = test_db();
+        let mut c = dst.lock().unwrap();
+        apply(&mut c, &snap).unwrap();
+        assert_eq!(crate::commands::search_page_ids(&c, "hello").unwrap(), vec!["pg-1".to_string()]);
+        assert_eq!(crate::commands::search_page_ids(&c, "review").unwrap(), vec!["pg-1".to_string()], "the focus line is searchable too");
     }
 
     #[test]
