@@ -15,22 +15,42 @@
 // inside a list item, and `spliceNodeAtPinId` finds it at any depth too.
 
 import { withPinRun } from "../lib/pin-run.js";
+import { declaresAttr } from "../lib/pin-title-attr.js";
+import { appSchema } from "../lib/app-schema.js";
 
 /**
+ * The slot is written only where the node's type declares it
+ * (pin-title-attr.js `declaresAttr`). This route is reached behind
+ * pinTitleAuthority, which reads the pin ROW, and the node on the page can
+ * since have become a type with no slot; the walk is raw JSON, so writing
+ * it anyway put an attr the schema lacks into the stored page, and this
+ * build's format guard then opened the writer's own page read-only as made
+ * by a newer version. Such a node is left alone, and the doc comes back as
+ * the SAME object, which the caller reads as "nowhere to put the title".
+ *
  * @param {object} node a TipTap doc or any node inside one
  * @param {string} pinId
  * @param {string|null} title null clears the slot, which is what the pin
  *   sheet sends for an emptied title field — and what `extract_block_title`
  *   (commands.rs) reads as "the key is there and empty; clear the row".
- * @returns {object} a new tree; the input is not mutated
+ * @param {object} [schema] the schema to ask; the app's own by default
+ * @returns {object} a new tree when the title landed, the input itself when
+ *   it did not; the input is never mutated
  */
-export function withTitleAtPinId(node, pinId, title) {
+export function withTitleAtPinId(node, pinId, title, schema = appSchema()) {
   if (!node || typeof node !== "object") return node;
   if (node.attrs?.pinId === pinId) {
+    if (!declaresAttr(schema, node.type, "blockTitle")) return node;
     return { ...node, attrs: { ...(node.attrs || {}), blockTitle: title } };
   }
   if (Array.isArray(node.content)) {
-    return { ...node, content: node.content.map((c) => withTitleAtPinId(c, pinId, title)) };
+    let changed = false;
+    const content = node.content.map((c) => {
+      const next = withTitleAtPinId(c, pinId, title, schema);
+      if (next !== c) changed = true;
+      return next;
+    });
+    return changed ? { ...node, content } : node;
   }
   return node;
 }

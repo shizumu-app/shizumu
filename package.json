@@ -1,6 +1,6 @@
 {
   "name": "shizumu",
-  "version": "0.8.4",
+  "version": "1.0.0",
   "description": "a private writing app. write to think, pin what matters, trail what continues.",
   "license": "Apache-2.0",
   "private": true,
@@ -21,7 +21,7 @@
     "seed:demo": "node scripts/seed-corpus.js --reset",
     "video:validate": "node scripts/validate-video-config.js marketing/videos/src/vbeta-release.json",
     "release": "node scripts/release/release.mjs",
-    "test:scripts": "node --test scripts/validate-video-config.test.mjs scripts/check-flatpak-sources.test.mjs scripts/verify-site.test.mjs scripts/play/play.test.mjs scripts/release/release.test.mjs scripts/release/altool-verdict.test.mjs scripts/release/asc.test.mjs",
+    "test:scripts": "node --test scripts/relay/watch.test.mjs scripts/validate-video-config.test.mjs scripts/check-flatpak-sources.test.mjs scripts/verify-site.test.mjs scripts/play/play.test.mjs scripts/release/release.test.mjs scripts/release/altool-verdict.test.mjs scripts/release/asc.test.mjs",
     "test:loom:fast": "(cd ../factory && node --test loom/*.test.mjs loom/*/*.test.mjs); f=$?; node --test $(ls scripts/sync/*.test.mjs scripts/sync/loom-instance/*.test.mjs scripts/desktop/*.test.mjs | grep -v '\\.slow\\.test\\.mjs$'); n=$?; [ $f -eq 0 ] && [ $n -eq 0 ]",
     "test:loom": "npm run test:loom:fast; q=$?; node --test scripts/sync/loom-instance/*.slow.test.mjs; s=$?; [ $q -eq 0 ] && [ $s -eq 0 ]",
     "test:loom:ui": "playwright test --config playwright.loom.config.js",

@@ -51,6 +51,52 @@ function idSlug(raw) {
 }
 
 /**
+ * The chart kinds this build can draw and edit: the three `emptySource` and
+ * `assembleMermaid` know. A chart carrying any other kind was made by a
+ * newer build; it is shown as such and never opened in the builder, which
+ * has no form for it (src/lib/content-format.js reads this list too). The
+ * phone keeps its own copy in src/shell/chart-draft.js (`KINDS`), which the
+ * shell session owns.
+ */
+export const CHART_KINDS = Object.freeze(["flowchart", "mindmap", "timeline"]);
+
+/** @param {unknown} kind */
+export function isKnownChartKind(kind) {
+  return CHART_KINDS.includes(/** @type {any} */ (kind));
+}
+
+/** What a chart of a kind this build does not know shows in its place. */
+export const NEWER_CHART_LABEL = "made in a newer version";
+
+/**
+ * May the builder open on these params? Not on a chart whose kind this build
+ * does not know: it has no form for it, and saving from it would rewrite the
+ * newer chart as one of ours. A create (no kind yet) and a chart with no
+ * stored kind (the flowchart default) open as before.
+ * @param {{mode?: string, attrs?: {kind?: unknown}}|null|undefined} params
+ */
+export function chartBuilderOpens(params) {
+  if (!params) return false;
+  const kind = params.attrs?.kind;
+  return kind == null || isKnownChartKind(kind);
+}
+
+/** The glyph-and-label placeholder a chart shows while it loads or when it
+ *  cannot draw. Text goes in as text. */
+export function placeholderEl(className, label) {
+  const box = document.createElement("div");
+  box.className = className;
+  const glyph = document.createElement("span");
+  glyph.className = "chart-placeholder-glyph";
+  glyph.textContent = "◇";
+  const text = document.createElement("span");
+  text.className = "chart-placeholder-label";
+  text.textContent = label;
+  box.append(glyph, text);
+  return box;
+}
+
+/**
  * Pure helper — assemble Mermaid source from structured state. Exported
  * for testing + reuse from the builder's live preview.
  */
@@ -271,7 +317,7 @@ export const Chart = Node.create({
   renderHTML({ HTMLAttributes, node }) {
     const kind = node?.attrs?.kind || HTMLAttributes["data-kind"] || "flowchart";
     const source = node?.attrs?.source || null;
-    let countText = kind;
+    let countText = isKnownChartKind(kind) ? kind : NEWER_CHART_LABEL;
     try {
       if (kind === "flowchart" && source) {
         const n = (source.nodes || []).length;
@@ -511,12 +557,12 @@ export const Chart = Node.create({
 
       // Loading state placeholder — keeps a stable visual frame while
       // Mermaid is being lazy-imported on first chart mount.
-      renderHost.innerHTML = `
-        <div class="chart-loading">
-          <span class="chart-placeholder-glyph">◇</span>
-          <span class="chart-placeholder-label">${node.attrs.kind || "chart"}</span>
-        </div>
-      `;
+      // Built as elements, never as markup: the kind is stored content, and
+      // a newer build's (or a hand-made one's) went straight into innerHTML.
+      renderHost.replaceChildren(placeholderEl(
+        "chart-loading",
+        isKnownChartKind(node.attrs.kind || "flowchart") ? (node.attrs.kind || "chart") : NEWER_CHART_LABEL,
+      ));
 
       let currentKind = node.attrs.kind;
       let currentSource = node.attrs.source;
@@ -578,6 +624,8 @@ export const Chart = Node.create({
       // "edit nowness" rule applies to charts too.
       function handleClick(e) {
         if (!editor.isEditable) return;
+        // A kind this build has no form for is shown, not edited.
+        if (!isKnownChartKind(currentKind || "flowchart")) return;
         // The title <input> is a descendant of `wrap`, so a click landing on
         // it would otherwise bubble here and reopen the builder mid-typing.
         // This guard is UNREACHABLE today: bindTitleSlot calls
@@ -606,7 +654,7 @@ export const Chart = Node.create({
       // Toggle pointer cursor based on editability so the visual affordance
       // matches the actual click behavior (no pointer on read-only mounts).
       function applyEditableClass() {
-        wrap.classList.toggle("chart-editable", editor.isEditable);
+        wrap.classList.toggle("chart-editable", editor.isEditable && isKnownChartKind(currentKind || "flowchart"));
       }
       applyEditableClass();
 

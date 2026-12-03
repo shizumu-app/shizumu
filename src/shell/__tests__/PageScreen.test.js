@@ -334,6 +334,77 @@ describe("PageScreen canvas", () => {
     expect(target.querySelector(".ProseMirror").getAttribute("contenteditable")).toBe("false");
   });
 
+  it("a page made by a newer version says so, and the focus field stands down with the canvas", async () => {
+    // The format guard (EditorCore's onFormatGuard) made such a page
+    // read-only on the phone and said nothing: .ps-refusal came from
+    // earlierPageMark alone, so today's page went quiet with no sentence,
+    // the silence the test above exists to end. The words are the
+    // desktop's (canvas-mark.js), read off the same constant.
+    const future = JSON.stringify({ type: "doc", content: [para("kept going"), { type: "futureBlock" }] });
+    const { target } = render(PageScreen, {
+      dateLabel: "today", page: pageRow({ content_json: future }), onEarlierChoice: vi.fn(),
+    });
+    await settle();
+    const line = target.querySelector(".ps-refusal");
+    expect(line).not.toBeNull();
+    expect(line.getAttribute("data-mark")).toBe("newer-version");
+    expect(line.querySelector(".ps-refusal-text").textContent.trim())
+      .toBe("made in a newer version — update to edit this page. nothing here is lost.");
+    // Today's page: there is no other page to offer, so no choices.
+    expect(line.querySelectorAll("[data-button-id]").length).toBe(0);
+    expect(target.querySelector(".ProseMirror").getAttribute("contenteditable")).toBe("false");
+    // The focus line is not offered for writing on a page the editor refused.
+    expect(target.querySelector(".ps-wmn input, .ps-wmn textarea, .ps-wmn [contenteditable=true]")).toBeNull();
+  });
+
+  it("typing a newer version's copy arrived over is said, and offered on a new page today", async () => {
+    // EditorCore lets such a pull win over the pending save and keeps the
+    // typing on this device (kept-unsaved.js), reporting it as `kept`. The
+    // phone read the guard off that report and dropped `kept`, so the
+    // words were kept where nobody knew to look (kept-offer.js).
+    try { localStorage.clear(); } catch {}
+    const onCore = vi.fn();
+    const onEditor = vi.fn();
+    const onKeptCopy = vi.fn(() => Promise.resolve(true));
+    const { target } = render(PageScreen, {
+      dateLabel: "today", page: pageRow(), onCore, onEditor, onKeptCopy, onEarlierChoice: vi.fn(),
+    });
+    await settle();
+    const editor = onEditor.mock.calls.at(-1)[0];
+    editor.commands.insertContentAt(editor.state.doc.content.size - 1, " and a line typed here");
+    const core = onCore.mock.calls.at(-1)[0];
+    core.reloadFromContent(JSON.stringify({ type: "doc", content: [para("kept going"), { type: "futureBlock" }] }));
+    await settle();
+
+    const line = target.querySelector('.ps-refusal[data-mark="kept"]');
+    expect(line).not.toBeNull();
+    expect(line.querySelector(".ps-refusal-text").textContent.trim())
+      .toBe("what you typed just before is kept on this device, not saved over the newer copy.");
+    const choice = line.querySelector("[data-button-id]");
+    expect(choice.textContent.trim()).toBe("copy it to a new page today");
+    choice.click();
+    await settle();
+    expect(onKeptCopy).toHaveBeenCalledOnce();
+    expect(JSON.stringify(onKeptCopy.mock.calls[0][0])).toContain("and a line typed here");
+    // Once copied, the offer stands down: a second tap would be a second page.
+    expect(target.querySelector('.ps-refusal[data-mark="kept"]')).toBeNull();
+  });
+
+  it("an earlier page made by a newer version keeps write today and drops edit earlier pages", async () => {
+    // "edit earlier pages" could not open it: the guard wins (canvasMark).
+    const future = JSON.stringify({ type: "doc", content: [{ type: "futureBlock" }] });
+    const { target } = render(PageScreen, {
+      dateLabel: "20 aug", todayDateStr: "2026-08-30",
+      page: pageRow({ date: "2026-08-20", content_json: future }),
+      onEarlierChoice: vi.fn(),
+    });
+    await settle();
+    const line = target.querySelector(".ps-refusal");
+    expect(line.querySelector(".ps-refusal-text").textContent.trim())
+      .toBe("made in a newer version — update to edit this page. nothing here is lost.");
+    expect([...line.querySelectorAll("[data-button-id]")].map((b) => b.textContent.trim())).toEqual(["write today"]);
+  });
+
   it("with edit earlier pages on, the same page takes writing and says which day (claims 101, 104)", async () => {
     const { target } = render(PageScreen, {
       dateLabel: "20 aug", todayDateStr: "2026-08-30",

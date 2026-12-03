@@ -199,9 +199,15 @@ describe("a question's open chip", () => {
 
   it("is never stored", () => {
     const editor = make(doc(qa(["do we keep the old ids?", ""])));
-    const json = JSON.stringify(editor.getJSON());
-    expect(json).not.toContain("open");
-    expect(json).not.toContain("blockState");
+    const saved = editor.getJSON();
+    expect(JSON.stringify(saved)).not.toContain("open");
+    // The pair declares blockState since 1.0 carries 1.1's stored states
+    // (lib/item-attrs.js), so the key is there; an open question stores
+    // nothing in it, here or in 1.1 (block-kind.js: open is never stored).
+    const pair = saved.content[0].content[0];
+    expect(pair.type).toBe("qaPair");
+    expect(pair.attrs.blockState).toBeNull();
+    expect(pair.attrs.blockStateAt).toBeNull();
   });
 
   it("is not on a blank pair", () => {

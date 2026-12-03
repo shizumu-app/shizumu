@@ -145,6 +145,7 @@ export function textIntoNode(node, text) {
  * @param {(pageId: string, json: string) => Promise<any>} a.deps.savePage
  * @param {(pinId: string, content: string, title: string|null) => Promise<any>} a.deps.updateRow
  * @param {(pageId: string) => void} [a.deps.onPageWritten]
+ * @param {(doc: any) => boolean} [a.deps.canHoldPage] - can this build hold the stored page (app-schema.js appCanHold)
  * @returns {Promise<"editor"|"source"|"row"|null>} where it landed, or null
  */
 export async function writePinEdit({ pin, liveNode, nodeFor, rowContent, rowTitle, deps }) {
@@ -161,11 +162,35 @@ export async function writePinEdit({ pin, liveNode, nodeFor, rowContent, rowTitl
         const doc = JSON.parse((await deps.loadPage(pin.source_page_id)) || '{"type":"doc","content":[]}');
         const held = findPinNode(doc, pin.id);
         if (!held) continue;
+        // A page made by a newer build is not written by this one, even
+        // through a splice that would leave its other blocks as they are:
+        // the pin's own node is built from what this build can read, and
+        // the panel's editors drop what it cannot. Nor the row: the page
+        // still holds the node, and its next save there rewrites the row.
+        if (deps.canHoldPage && !deps.canHoldPage(doc)) {
+          console.warn(`pin edit: page ${pin.source_page_id} was made by a newer version; not written`);
+          return null;
+        }
         const node = nodeFor(held);
         // The page holds the node but the edit cannot be put into it: a
         // row write would be overwritten by the page's next save.
         if (!node) return null;
-        await deps.savePage(pin.source_page_id, JSON.stringify(splicePinNode(doc, pin.id, node)));
+        const next = splicePinNode(doc, pin.id, node);
+        // Nothing went in (an edit with no block that can carry the pin's
+        // id, pin-run.js): saving the page back unchanged would report an
+        // edit that landed nowhere.
+        if (next === doc) return null;
+        // THE CHECK AT THE WRITE. The splice is raw JSON, so the page holds
+        // exactly what the edited node carries; an attr this build's schema
+        // does not declare (a blockTitle on a paragraph, a pinId on a
+        // divider) would make its own guard open the page read-only as one
+        // made by a newer version. Such a page is not written, and the row
+        // neither: the page still holds the node.
+        if (deps.canHoldPage && !deps.canHoldPage(next)) {
+          console.warn(`pin edit: the edit would leave page ${pin.source_page_id} holding what this version cannot; not written`);
+          return null;
+        }
+        await deps.savePage(pin.source_page_id, JSON.stringify(next));
         if (deps.onPageWritten) deps.onPageWritten(pin.source_page_id);
         return step;
       } else {

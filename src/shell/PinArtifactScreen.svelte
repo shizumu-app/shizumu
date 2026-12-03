@@ -93,6 +93,7 @@
   import Field from "./ui/Field.svelte";
   import Provenance from "./ui/Provenance.svelte";
   import PinEditor from "./ui/PinEditor.svelte";
+  import { appCanHold } from "../lib/app-schema.js";
   import RowGroup from "./ui/RowGroup.svelte";
   import Row from "./ui/Row.svelte";
   import Empty from "../lib/ui/Empty.svelte";
@@ -143,6 +144,11 @@
   let text = $derived(noteText ?? "");
   /** The doc, only for a pin whose body is not text. */
   const doc = $derived(noteText === null ? pinArtifactDoc(pin) : null);
+  /** A pin a newer build made: PinEditor would parse it into this build's
+   *  schema and empty what it cannot name, and leaving the screen would
+   *  write that. So no editor, the reason, and the body is never reported
+   *  dirty (the desktop modal's rule, 2f7fb6fe). */
+  const newer = $derived(!!doc && !appCanHold(doc));
 
   /** What the body holds now, and whether it has been touched. Plain
    *  lets: they are read only inside `report`, never rendered. */
@@ -200,6 +206,11 @@
       <div class="pin-artifact-note">
         <Field label="pin text" multiline={true} bind:value={text} onInput={commitText} />
       </div>
+    {:else if newer}
+      <Empty>
+        {#snippet title()}made in a newer version{/snippet}
+        {#snippet body()}update to edit this pin. nothing here is lost.{/snippet}
+      </Empty>
     {:else if doc}
       {#key editorKey}
         <div class="pin-artifact-body">

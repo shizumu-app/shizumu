@@ -17,13 +17,21 @@
 import { stripPinIdsFromJSON } from "./extensions/pin-id.js";
 import { isBoardType } from "./extensions/block-title.js";
 import { stripBlockIdsFromJSON } from "./block-id.js";
+import { canHold } from "./content-format.js";
+import { migrateDoc } from "./extensions/migrate-doc.js";
 
 /**
  * @param {{id?:string, object_type?:string, title?:string|null, content?:string|null}|null} pin
- * @param {{keepPinIds?:boolean}} [opts]  keep the pinId attrs on the returned
- *   nodes, so the injected block IS the pin rather than a copy of it. Off by
- *   default: carry-forward appends a fresh day's working copy and must not
- *   claim ownership of the pin it came from.
+ * @param {{keepPinIds?:boolean, schema?:import('@tiptap/pm/model').Schema|null}} [opts]
+ *   keepPinIds: keep the pinId attrs on the returned nodes, so the injected
+ *   block IS the pin rather than a copy of it. Off by default: carry-forward
+ *   appends a fresh day's working copy and must not claim ownership of the
+ *   pin it came from.
+ *   schema: the schema the nodes will be parsed into (src/lib/app-schema.js).
+ *   Given, a pin made by a newer build — a node, mark, attr or value this
+ *   schema cannot hold (content-format.js) — yields NOTHING: the editor
+ *   would drop what it cannot name and inject a lossy copy, or skip the
+ *   nodes it cannot parse and inject half the pin. Never half.
  * @returns {Array<object>} TipTap JSON nodes, ready to append to a doc
  */
 export function pinToNodes(pin, opts = {}) {
@@ -34,6 +42,12 @@ export function pinToNodes(pin, opts = {}) {
   // pages sharing one id would make the id point at neither.
   const nodes = stripBlockIdsFromJSON(contentNodes(pin.content, opts));
   if (nodes.length === 0) return [];
+  // Judged as loaded, after the load migrations, so a pin cached in an old
+  // shape is not refused here for being old.
+  if (opts.schema && !canHold(migrateDoc({ type: "doc", content: nodes }), opts.schema)) {
+    console.warn(`pin ${pin.id ?? "?"} was made by a newer version; not put on the page`);
+    return [];
+  }
   return withTitle(nodes, pin.title);
 }
 
@@ -121,10 +135,12 @@ function withTitle(nodes, title) {
  * injectCarryForwardPins appends to a freshly-trailed page.
  *
  * @param {Array<{id:string, object_type:string, title:string|null, content:string}>} pins
+ * @param {{schema?:import('@tiptap/pm/model').Schema|null}} [opts] as pinToNodes:
+ *   a pin this schema cannot hold is skipped whole, and the others still land.
  * @returns {Array<object>}
  */
-export function buildCarryForwardNodes(pins) {
+export function buildCarryForwardNodes(pins, opts = {}) {
   const nodes = [];
-  for (const pin of pins || []) nodes.push(...pinToNodes(pin));
+  for (const pin of pins || []) nodes.push(...pinToNodes(pin, { schema: opts.schema ?? null }));
   return nodes;
 }

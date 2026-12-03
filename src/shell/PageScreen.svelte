@@ -585,6 +585,8 @@
   // the same rule — see page-writable.js for what the second arm is and
   // what it was hiding.
   import { pageReadonly, earlierPageMark } from "./page-writable.js";
+  import { canvasMark, formatGuardedOn } from "../lib/canvas-mark.js";
+  import { heldKept, keptOffer } from "../lib/kept-offer.js";
   import { saveHealth } from "../lib/save-health.js";
   import { caretScrollDelta, caretRecheckWarranted, typingElsewhere } from "./caret-visible.js";
   import { viewportSnapshot } from "../lib/keyboard-state.js";
@@ -627,6 +629,9 @@
   let {
     dateLabel,
     page = null,
+    // EditorCore's format report, passed up as well as kept here: ShellApp's
+    // block sheet withholds the rows a guarded page cannot honour.
+    onFormatGuard: reportFormatGuard = null,
     trailName = null,
     trailParents = [],
     trailMode = null,
@@ -643,6 +648,10 @@
     // make.
     allowEarlierEdits = false,
     onEarlierChoice = null,
+    // Typing a newer build's copy arrived over, put on a new page today:
+    // ShellApp's, because today is a page this screen cannot make. Handed
+    // the doc (kept-offer.js), answers true when the page was made.
+    onKeptCopy = null,
     pageCount = 1,
     pageNumber = 1,
     pinCount = null,
@@ -719,7 +728,38 @@
    *  is a canvas that is quiet while the note says it is writable, or the
    *  reverse, and reading them off one function in one module is what makes
    *  that unrepresentable. */
-  const refusal = $derived(earlierPageMark({ page, trailMode, todayPageId, allowEarlierEdits, ...(todayDateStr ? { todayDateStr } : {}) }));
+  /** The editor's last word on the stored page's format (EditorCore's
+   *  onFormatGuard). A page made by a newer build is read-only in the core
+   *  already; without this the phone said nothing about it, and today's
+   *  page went quiet with no sentence. Scoped to the page the report names
+   *  (formatGuardedOn), and kept apart from `readonly` above: that one is
+   *  EditorCore's prop, and the core has already made the page read-only
+   *  on its own. The line and its choices are the desktop's (canvas-mark.js):
+   *  the guard wins over the earlier-day mark and drops "edit earlier pages". */
+  let formatReport = $state(null);
+  const formatGuarded = $derived(formatGuardedOn(formatReport, page?.id));
+  const refusal = $derived(canvasMark({
+    earlier: earlierPageMark({ page, trailMode, todayPageId, allowEarlierEdits, ...(todayDateStr ? { todayDateStr } : {}) }),
+    guarded: formatGuarded,
+  }));
+
+  /** The writer's typing a newer build's copy arrived over, which the core
+   *  kept on this device and reported as `kept`: one line says so and
+   *  offers it on a new page today (kept-offer.js, the desktop's line). */
+  let keptHeld = $state(null);
+  let keptTaken = $state(null);
+  const keptLine = $derived(keptOffer(keptHeld, page?.id, { taken: keptTaken }));
+
+  async function copyKept() {
+    const offer = keptLine;
+    const at = keptHeld?.kept?.at ?? null;
+    if (!offer || !onKeptCopy) return;
+    try {
+      if (await onKeptCopy(offer.doc)) keptTaken = at;
+    } catch (err) {
+      console.error("shell: a new page for the kept typing failed", err);
+    }
+  }
 
   /** Screen's two lent capabilities: its own box, and moving its scroll. */
   let scroller = $state(null);
@@ -1695,6 +1735,19 @@
     </div>
   {/if}
 
+  {#if keptLine}
+    <div class="ps-refusal" data-mark={keptLine.kind}>
+      <span class="ps-refusal-text">{keptLine.text}</span>
+      {#if onKeptCopy}
+        <span class="ps-refusal-choices">
+          {#each keptLine.choices as choice (choice.id)}
+            <ToolbarButton label={choice.label} id={choice.id} activateOn="click" onPress={copyKept} />
+          {/each}
+        </span>
+      {/if}
+    </div>
+  {/if}
+
   <!-- A save that did not land. Stays until one does (save-health.js); the
        editor keeps retrying on its own. -->
   {#if $saveHealth.failing}
@@ -1702,7 +1755,7 @@
   {/if}
 
   <div class="ps-wmn">
-    {#if readonly}
+    {#if readonly || formatGuarded}
       {#if whatMattersNow}
         <span class="ps-wmn-text">{whatMattersNow}</span>
       {/if}
@@ -1792,6 +1845,7 @@
           keepCaretVisible();
         }}
         onEditor={takeEditor}
+        onFormatGuard={(report) => { formatReport = report; keptHeld = heldKept(keptHeld, report); reportFormatGuard?.(report); }}
         {onChartOpen}
       />
     {/if}

@@ -133,6 +133,30 @@ describe("PinArtifactScreen — the writing, edited where it is read", () => {
     expect(target.querySelector(".pin-artifact-body .prose")).not.toBeNull();
   });
 
+  it("opens a pin made by a newer version with no editor, and says why", () => {
+    // THE FORMAT GUARD ON THE PHONE (1.0.0). PinEditor parses the pin into
+    // this build's schema, which empties a doc holding a node it cannot
+    // name; leaving the screen then wrote that emptied doc to the pin's row
+    // and its page. The desktop modal opens such a pin read-only since
+    // 2f7fb6fe. The screen must not mount the editor, must say why, and
+    // must report no body change, so nothing reaches writePinBody.
+    const drafts = [];
+    const newer = pin({
+      object_type: "board",
+      title: "from a newer build",
+      content: JSON.stringify({ type: "doc", content: [{ type: "hologram", content: [{ type: "text", text: "new" }] }] }),
+    });
+    const { target } = mount({ pin: newer, onDraft: (d) => drafts.push(d) });
+    flushSync();
+
+    expect(target.querySelector(".ProseMirror")).toBeNull();
+    expect(target.textContent).toContain("made in a newer version");
+    expect(target.textContent).toContain("nothing here is lost");
+    // The title is pin metadata, not the body: it still edits.
+    expect(target.querySelector('input[aria-label="pin title"]')).not.toBeNull();
+    expect(drafts.every((d) => d.contentDirty === false)).toBe(true);
+  });
+
   it("says so, rather than showing schema, when the cache will not parse", () => {
     const { target } = mount({ pin: pin({ content: '{"type": "table", "conten' }) });
     expect(target.textContent).toContain("nothing readable kept here");

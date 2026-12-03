@@ -31,7 +31,7 @@
   import EditorCore from "./editor/EditorCore.svelte";
 
   /** @type {{ pageId: string, initialContent: any, initialYjsState: any, readonly: boolean, placeholder: string, lineageId: string|null, onPinCreated: () => void, onCreateSubtrail: (name: string, kind: "subtrail" | "toplevel", trailMode?: "discrete" | "continuous") => void, onMentionNavigate: (pageId: string) => void, onPinRefNavigate: (pinId: string) => void, trailMode: "continuous" | "discrete" | null, currentLineageId: string|null, currentLineageName: string }} */
-  let { pageId, initialContent = null, initialYjsState = null, readonly = false, placeholder = "write one thought, then return", lineageId = null, onPinCreated = () => {}, onWordCount = () => {}, onDocChange = () => {}, onCreateSubtrail = () => {}, onMentionNavigate = () => {}, onPinRefNavigate = () => {}, isTrailMode = false, trailLineageId = null, trailMode = null, currentLineageId = null, currentLineageName = "" } = $props();
+  let { pageId, initialContent = null, initialYjsState = null, readonly = false, placeholder = "write one thought, then return", lineageId = null, onPinCreated = () => {}, onWordCount = () => {}, onDocChange = () => {}, onCreateSubtrail = () => {}, onMentionNavigate = () => {}, onPinRefNavigate = () => {}, isTrailMode = false, trailLineageId = null, trailMode = null, currentLineageId = null, currentLineageName = "", onFormatGuard = () => {} } = $props();
 
   // The core owns the editor; chrome receives it through onEditor and keeps
   // the same local names so every handler below reads as before the split.
@@ -2253,6 +2253,7 @@
     {onCreateSubtrail}
     {onMentionNavigate}
     {onPinRefNavigate}
+    {onFormatGuard}
     onEditor={(ed) => {
       editor = ed;
       editorEl = ed?.options.element ?? null;

@@ -86,15 +86,20 @@ describe("EditorCore — the floating-chrome flag", () => {
     // from TipTapEditor and are not the same at the factory, where
     // `undefined` would take the destructuring default by luck rather
     // than by this component's intent.
+    //
+    // Two builds on every mount since the content-format guard: the first
+    // is the schema the stored page is judged against before the editor
+    // exists (src/lib/content-format.js), the second the editor's own. The
+    // flag has to reach both, for the reason the yjs test below gives.
     await mount();
-    expect(builds.length).toBe(1);
-    expect(builds[0].floatingChrome).toBe(true);
+    expect(builds.length).toBe(2);
+    expect(builds.map((b) => b.floatingChrome)).toEqual([true, true]);
   });
 
   it("forwards false to the extension factory", async () => {
     await mount({ floatingChrome: false });
-    expect(builds.length).toBe(1);
-    expect(builds[0].floatingChrome).toBe(false);
+    expect(builds.length).toBe(2);
+    expect(builds.map((b) => b.floatingChrome)).toEqual([false, false]);
   });
 
   it("builds the yjs backfill schema from the same list the editor gets", async () => {

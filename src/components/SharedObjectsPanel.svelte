@@ -6,6 +6,7 @@
   import { untrack, onDestroy } from "svelte";
   import { navPush, navClose } from "../lib/navstack.js";
   import { pinToNodes } from "../lib/pin-carry-forward.js";
+  import { appSchema, appCanHold } from "../lib/app-schema.js";
   import { pinTitleAuthority } from "../lib/pin-title-authority.js";
   import {
     getPins, updatePinContent, updatePinScope, deletePin,
@@ -510,7 +511,9 @@
     const titled = { ...pin, title: (pin.title || "").trim() || pinDisplayTitle(pin) };
     // keepPinIds: the injected block is the pin, not a copy of it. Editing it
     // updates the pin, and the page it lands on becomes the pin's owner.
-    const nodes = pinToNodes(titled, { keepPinIds: true });
+    // Nothing, rather than a lossy or half copy, for a pin a newer build
+    // made (pinToNodes' schema); its modal does not offer inject either.
+    const nodes = pinToNodes(titled, { keepPinIds: true, schema: appSchema() });
     if (nodes.length === 0) return;
     onPinInject(nodes);
   }
@@ -757,6 +760,8 @@
       savePage: savePageContentWithPinRefresh,
       updateRow: updatePinContent,
       onPageWritten,
+      // A stored page a newer build made is never written here.
+      canHoldPage: appCanHold,
     };
   }
 

@@ -23,6 +23,7 @@ import { Link } from "@tiptap/extension-link";
 import { Placeholder } from "@tiptap/extension-placeholder";
 import { Collaboration } from "@tiptap/extension-collaboration";
 import { XML_FRAGMENT_KEY } from "../yjs/page-doc.js";
+import { HEADING_LEVELS } from "./heading-levels.js";
 
 import { UnifiedListExtensions } from "../extensions/unified-list.js";
 import { PageRef } from "../extensions/page-ref.js";
@@ -37,6 +38,7 @@ import { QABlock } from "../extensions/qa-block.js";
 import { QAPair } from "../extensions/qa-pair.js";
 import { PinId } from "../extensions/pin-id.js";
 import { BlockId } from "../extensions/block-id.js";
+import { ItemAttrs } from "../extensions/item-attrs.js";
 import { BlockState } from "../extensions/block-state.js";
 import { BlockTitle } from "../extensions/block-title.js";
 import { BlockTypeChip } from "../extensions/block-type-chip.js";
@@ -60,7 +62,7 @@ import { MentionCommand } from "../extensions/mention-command.js";
 // excluded — they have no effect on rendering and adding them to a
 // read-only mount just wastes init work.
 const STARTER_KIT_OPTIONS = {
-  heading: { levels: [1, 2, 3] },
+  heading: { levels: [...HEADING_LEVELS] },
   // Disable bundled list extensions — replaced by UnifiedListExtensions.
   bulletList: false,
   orderedList: false,
@@ -91,6 +93,9 @@ export const READONLY_EXTENSIONS = [
   // The attribute only: a read-only mount and a pin editor keep the ids
   // they are given and invent none (extensions/block-id.js, `assign`).
   BlockId.configure({ assign: false }),
+  // 1.1's ids and states on list items and question pairs, carried, never
+  // made here (lib/item-attrs.js).
+  ItemAttrs,
   BlockTitle,
   LocalImage,
   CodeBlockShizumu,
@@ -142,7 +147,7 @@ export function buildEditingExtensions({
   // Collaboration ships its own (which knows how to undo only the
   // local user's edits, not concurrent peers').
   const starter = StarterKit.configure({
-    heading: { levels: [1, 2, 3] },
+    heading: { levels: [...HEADING_LEVELS] },
     bulletList: false,
     orderedList: false,
     listItem: false,
@@ -227,6 +232,7 @@ export function buildEditingExtensions({
     // Every pinnable block gets a lasting id; a stored page's blocks get
     // derived ones on load, which the save path ignores (block-id.js).
     BlockId.configure({ getPageId }),
+    ItemAttrs,
     BlockTitle,
     BlockMovement,
     BlockCopyKeymap,

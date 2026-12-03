@@ -67,7 +67,9 @@ export const List = Node.create({
 // listItem — one type, marker-driven rendering
 // ──────────────────────────────────────────────────────────────────────────
 
-const VALID_MARKERS = new Set(["bullet", "task", "ordered", "plain"]);
+// Exported for the content-format check (src/lib/content-format.js): a
+// marker outside this set was written by a build that knows more kinds.
+export const VALID_MARKERS = new Set(["bullet", "task", "ordered", "plain"]);
 
 export const ListItem = Node.create({
   name: "listItem",

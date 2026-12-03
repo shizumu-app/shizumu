@@ -29,9 +29,8 @@
   import { TextSelection, Plugin, PluginKey } from "@tiptap/pm/state";
   import { Decoration, DecorationSet } from "@tiptap/pm/view";
   import { getSchema } from "@tiptap/core";
-  import { migrateListSchema } from "../../lib/extensions/migrate-list-schema.js";
-  import { migrateRecipeSchema } from "../../lib/extensions/migrate-recipe-schema.js";
-  import { migrateQASchema } from "../../lib/extensions/migrate-qa-schema.js";
+  import { migrateDoc } from "../../lib/extensions/migrate-doc.js";
+  import { unreadableParts, readableCopy, canHold, NEWER_VERSION_LINE } from "../../lib/content-format.js";
   import { stripPinIdsFromJSON } from "../../lib/extensions/pin-id.js";
   import { isBoardType } from "../../lib/extensions/block-title.js";
   import { writeClipboard } from "../../lib/clipboard-write.js";
@@ -49,7 +48,10 @@
   import { computeSnapshot, EMPTY_SNAPSHOT } from "./editor-snapshot.js";
   import { caretScrollDelta, isDegenerateCaretRect, CARET_SCROLL_MARGIN_PX } from "../../lib/editor/caret-scroll.js";
   import { blockAlreadyPinned } from "../../lib/editor/block-already-pinned.js";
-  import { pullReload, isEchoOfPull, comparablePair } from "../../lib/editor/pull-reload.js";
+  import { isEchoOfPull, comparablePair } from "../../lib/editor/pull-reload.js";
+  import { newerPullDecision } from "../../lib/editor/newer-pull.js";
+  import { keepUnsaved, readKeptUnsaved } from "../../lib/editor/kept-unsaved.js";
+  import { fragmentJSON } from "../../lib/yjs/fragment-json.js";
   import { setContentAsLoad } from "../../lib/extensions/block-id.js";
   import { fillDerivedBlockIds, stripBlockIdsFromJSON } from "../../lib/block-id.js";
 
@@ -80,6 +82,11 @@
     onTransaction = () => {},
     onChartOpen = () => {},
     onNotice = () => {},
+    // Called on every load (mount, page switch, sync pull) with whether the
+    // page is one this build cannot hold (src/lib/content-format.js), and
+    // what it could not name. The host says so on the page; the core has
+    // already made it read-only and unsaveable.
+    onFormatGuard = () => {},
   } = $props();
 
   let editorEl = $state(null);
@@ -142,7 +149,75 @@
     }
   }
 
+  /** The page in this editor was made by a newer build: it holds a node,
+   *  mark, attr or value this build cannot name (src/lib/content-format.js).
+   *
+   *  TipTap would have replaced such a document with an EMPTY one and let
+   *  the next edit save the blank page; prosemirror drops unknown attrs; a
+   *  Yjs binding deletes the Y items it cannot name. So a guarded page is
+   *  shown from a display-only copy (readableCopy), is never editable and
+   *  never bound to Yjs, and nothing writes it: sendSave below refuses, and
+   *  it is the one door every editor save goes through (the debounce, the
+   *  flush, blur's prune, the pin stamp, a task tick, a pending page ref,
+   *  leaving the page, teardown). The stored copy is untouched, and the
+   *  build that made it can still read every part of it.
+   *
+   *  Set on every load, for the content the editor is about to hold, so it
+   *  always describes the document on screen. */
+  let guarded = $state(false);
+  // The verdict on a page whose Y state (not its content_json) this build
+  // cannot hold, and the readable copy shown for it. The load effect below
+  // runs once for the mounted page as well, and re-judging content_json
+  // alone there lifted the guard the Y state had set. Kept for that page
+  // until the editor is mounted again (the Y state is judged only on mount):
+  // coming back to it, or a pull of its content_json, must not lift it.
+  let yGuard = null;
+
+  /** Judge a migrated doc for the page it belongs to, tell the host, and
+   *  return what the editor should load: the doc itself, or its readable
+   *  copy when this build cannot hold it. */
+  function judgeFormat(migrated, forPageId, schema, extra = {}) {
+    const parts = unreadableParts(migrated, schema);
+    reportFormat(forPageId, parts, extra);
+    return guarded ? readableCopy(migrated, schema) : migrated;
+  }
+
+  /** Set the guard from what this build could not name, and tell the host.
+   *  `extra.kept` is the writer's unsaved copy a newer pull arrived over
+   *  (kept-unsaved.js), handed on so the host can offer it back. */
+  function reportFormat(forPageId, parts, extra = {}) {
+    guarded = parts.length > 0;
+    const verdict = { pageId: forPageId ?? null, guarded, parts };
+    if (extra.kept) verdict.kept = extra.kept;
+    try { onFormatGuard(verdict); } catch (err) { console.error("onFormatGuard threw:", err); }
+    if (guarded) console.warn(`page ${forPageId} was made by a newer version; opened read-only`, parts);
+  }
+
+  /** The writer's copies a newer build's pull arrived over on this page,
+   *  oldest first (kept-unsaved.js). Nothing writes them back by itself. */
+  export function keptUnsaved() {
+    return readKeptUnsaved(safeStorage(), pageId);
+  }
+
+  function safeStorage() {
+    try { return typeof localStorage !== "undefined" ? localStorage : null; } catch { return null; }
+  }
+
+  /** A stored doc, parsed and migrated as every load does it. */
+  function loadable(contentLike) {
+    const raw = contentLike
+      ? (typeof contentLike === "string" ? JSON.parse(contentLike) : contentLike)
+      : { type: "doc", content: [{ type: "paragraph" }] };
+    return migrateDoc(raw);
+  }
+
+  /** May the writer change this page at all, and what to say when not. */
+  const locked = () => readonly || guarded;
+  const lockedNote = () => (guarded ? NEWER_VERSION_LINE : READONLY_DROP_NOTE);
+
   function sendSave(targetPageId, json, yjsBytes) {
+    // A page this build cannot hold is never written: see `guarded`.
+    if (guarded) return Promise.resolve(null);
     const lineage = trailLineageId;
     const send = isTrailMode && lineage
       // saveTrailContent doesn't accept yjsState yet — continuous trails go
@@ -245,31 +320,52 @@
     // a deliberate removal; not touched in this pass.
     await tick();
 
-    const rawContent = initialContent
-      ? (typeof initialContent === "string" ? JSON.parse(initialContent) : initialContent)
-      : { type: "doc", content: [{ type: "paragraph" }] };
     // Lazy schema migration — old taskList/bulletList/orderedList/taskItem
     // get rewritten before TipTap parses. algorithmBlock → recipeBlock,
     // legacy flat-paragraph qaBlock → qaBlock with qaPair children.
     // All migrations are idempotent on already-migrated docs.
-    const migrated = migrateQASchema(migrateRecipeSchema(migrateListSchema(rawContent)));
-    // Blocks saved before 0.8.2 carry no id. They get the id derived from
-    // this page and their place in it — the same on every load, and the
-    // same an export computes — and nothing is saved for it: the baseline
-    // below is taken from the content WITH these ids (block-id.js).
-    const content = pageId ? fillDerivedBlockIds(migrated, pageId) : migrated;
+    // The format check runs on the migrated doc, so an old page stays ours,
+    // against the schema this editor will be built with. The same list the
+    // yjs backfill below parses through, so the check and the parse agree.
+    const loadSchema = getSchema(buildEditingExtensions({ placeholder, floatingChrome, getPageId: () => pageId }));
+    const stored = loadable(initialContent);
+    const storedParts = unreadableParts(stored, loadSchema);
+    // Judged and reported once, below, after the Y state (if any) is judged
+    // too: the editor holds that one on a bound page, not content_json.
+    guarded = storedParts.length > 0;
+    let migrated = guarded ? readableCopy(stored, loadSchema) : stored;
+    let formatParts = storedParts;
+    const withIds = (json) => (pageId ? fillDerivedBlockIds(json, pageId) : json);
 
     // Yjs binding gate: only continuous-trail pages, only when the
     // user has opted in via `enable_yjs`. Discrete pages and any
     // flag-off session take the unchanged page_blob path.
     let collaborationDoc = null;
-    if (trailMode === "continuous" && !readonly) {
+    // Never for a guarded page: binding would parse it through this
+    // schema, and y-tiptap deletes the Y items whose type it cannot name.
+    if (trailMode === "continuous" && !readonly && !guarded) {
       const enabled = await isYjsEnabled();
       if (enabled) {
         const bytes = bytesFromTauri(initialYjsState);
         if (bytes && bytes.length > 0) {
-          // Existing yjs_state — hydrate as-is.
-          collaborationDoc = hydrateDoc(bytes);
+          // Existing yjs_state — hydrate as-is, then judge what it holds
+          // before anything binds to it. content_json being readable says
+          // nothing about the Y state (a merge can leave them apart), and
+          // y-tiptap deletes the Y items whose node this schema lacks; the
+          // deletion syncs. A fragment this build cannot hold is shown from
+          // its readable copy, unbound, and nothing writes it (`guarded`).
+          const hydrated = hydrateDoc(bytes);
+          const yjson = fragmentJSON(hydrated);
+          const yMigrated = yjson ? migrateDoc(yjson) : null;
+          const yParts = yMigrated ? unreadableParts(yMigrated, loadSchema) : [];
+          if (yParts.length > 0) {
+            guarded = true;
+            formatParts = yParts;
+            migrated = readableCopy(yMigrated, loadSchema);
+            yGuard = { pageId, parts: yParts, shown: migrated };
+          } else {
+            collaborationDoc = hydrated;
+          }
         } else {
           // Lazy backfill: yjs_state is null but content_json may have
           // text. Derive a Y.Doc from the JSON so the editor mounts
@@ -290,12 +386,17 @@
           // chrome off" asserts. Passing it anyway makes the two lists
           // agree BY CONSTRUCTION rather than by that accident, so the day
           // one of them grows a node they stay in step for free.
-          const schema = getSchema(buildEditingExtensions({ placeholder, floatingChrome, getPageId: () => pageId }));
-          collaborationDoc = docFromTipTapJson(schema, content) ?? hydrateDoc(null);
+          collaborationDoc = docFromTipTapJson(loadSchema, withIds(migrated)) ?? hydrateDoc(null);
         }
         yjsDoc = collaborationDoc;
       }
     }
+    reportFormat(pageId, formatParts);
+    // Blocks saved before 0.8.2 carry no id. They get the id derived from
+    // this page and their place in it — the same on every load, and the
+    // same an export computes — and nothing is saved for it: the baseline
+    // below is taken from the content WITH these ids (block-id.js).
+    const content = withIds(migrated);
 
     editor = new Editor({
       element: editorEl,
@@ -324,7 +425,7 @@
       // the doc state from the YXmlFragment, and supplying `content`
       // on top would double-apply and shred the doc structure.
       ...(collaborationDoc ? {} : { content }),
-      editable: !readonly,
+      editable: !locked(),
       onUpdate: ({ editor: ed }) => {
         debouncedSave(ed);
         onUpdate({ editor: ed });
@@ -340,7 +441,7 @@
         onFocus();
       },
       onBlur: ({ editor: ed }) => {
-        pruneAllEmptyHeadings(ed, { preserveCursor: false });
+        if (!guarded) pruneAllEmptyHeadings(ed, { preserveCursor: false });
         onBlur({ editor: ed });
       },
       onTransaction: ({ editor: ed }) => {
@@ -541,7 +642,7 @@
         // block, several in order. Until then only an image was taken and a
         // dropped PDF did nothing (insight J7). droppedFilesPlan decides.
         handleDrop(view, event) {
-          const plan = droppedFilesPlan(event.dataTransfer?.files, { readonly });
+          const plan = droppedFilesPlan(event.dataTransfer?.files, { readonly: locked() });
           if (!plan) {
             // A file manager's drag on the laptop: WebKitGTK gives its
             // file:// links and no File (dropped-files.js droppedPaths).
@@ -563,12 +664,12 @@
           // edit handlers when the view is not editable), so the refusal is
           // said here, where a drop still arrives.
           drop(_view, event) {
-            if (!readonly) return false;
+            if (!locked()) return false;
             const plan = droppedFilesPlan(event.dataTransfer?.files, { readonly: true })
               ?? (droppedPaths(droppedUriText(event.dataTransfer)).length ? { refuse: READONLY_DROP_NOTE } : null);
             if (!plan) return false;
             event.preventDefault();
-            onNotice(plan.refuse);
+            onNotice(guarded ? NEWER_VERSION_LINE : plan.refuse);
             return true;
           },
           // A long press on an unfocused editor: the platform's word
@@ -632,7 +733,7 @@
   // editing while nothing took a caret (A16 rig 2026-11-14, S3.101). No
   // update is emitted, so following the prop saves nothing.
   $effect(() => {
-    const writable = !readonly;
+    const writable = !readonly && !guarded;
     if (editor && !editor.isDestroyed && editor.isEditable !== writable) editor.setEditable(writable, false);
   });
 
@@ -682,14 +783,22 @@
           }
         }
 
-        const content = initialContent
-          ? (typeof initialContent === "string" ? JSON.parse(initialContent) : initialContent)
-          : { type: "doc", content: [{ type: "paragraph" }] };
+        // Migrated, as on mount: this path used to hand the stored copy to
+        // setContent as it was, and TipTap emptied a page still in the old
+        // list shapes. Judged before it is loaded (see `guarded`); the old
+        // page's flush above ran under the old page's guard.
+        let content;
+        if (yGuard && yGuard.pageId === pageId) {
+          reportFormat(pageId, yGuard.parts);
+          content = fillDerivedBlockIds(yGuard.shown, pageId);
+        } else {
+          content = judgeFormat(loadable(initialContent), pageId, editor.schema);
+        }
         setContentAsLoad(editor, content);
         // The new page as loaded is the baseline, not null: the setContent
         // above schedules a save, and a save of exactly this copy is an echo.
         pulledJson = JSON.stringify(editor.getJSON());
-        editor.setEditable(!readonly);
+        editor.setEditable(!locked());
         // Cursor placement priority:
         //   1. Continuous trails always land at end of doc (fresh writing position).
         //   2. Otherwise restore the saved cursor for this page if we've visited before.
@@ -760,6 +869,8 @@
   export async function flushSave({ preserveCursor = true } = {}) {
     if (!editor || editor.isDestroyed) return;
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    // Nothing to persist, and the prune below would change the copy shown.
+    if (guarded) return;
     try {
       pruneAllEmptyHeadings(editor, { preserveCursor });
       const json = JSON.stringify(editor.getJSON());
@@ -848,11 +959,11 @@
   function handleStrayDrop(event) {
     if (event.defaultPrevented || !editor || editor.isDestroyed) return;
     if (!isFileDrag(event.dataTransfer?.types)) return;
-    const plan = droppedFilesPlan(event.dataTransfer?.files, { readonly });
+    const plan = droppedFilesPlan(event.dataTransfer?.files, { readonly: locked() });
     const paths = plan ? [] : droppedPaths(droppedUriText(event.dataTransfer));
     if (!plan && !paths.length) return;
     event.preventDefault();
-    if (readonly || plan?.refuse) { onNotice(plan?.refuse ?? READONLY_DROP_NOTE); return; }
+    if (locked() || plan?.refuse) { onNotice(guarded ? NEWER_VERSION_LINE : (plan?.refuse ?? READONLY_DROP_NOTE)); return; }
     const end = editor.state.doc.content.size;
     if (plan) insertDroppedFiles(plan.items, end);
     else insertDroppedPaths(paths, end);
@@ -881,7 +992,7 @@
   /** A file handed to the app by path (a file manager's "open with", the
    *  command line): stored and put at the end of the page. */
   export async function attachFromPath(path) {
-    if (!editor || readonly) { onNotice(READONLY_DROP_NOTE); return false; }
+    if (!editor || locked()) { onNotice(lockedNote()); return false; }
     try {
       const att = await attachmentAdd(path);
       const kind = isInsertableImage({ name: att.filename, type: att.mime_type }) ? "image" : "file";
@@ -987,6 +1098,9 @@
   // which stays in chrome and runs on the `onStamped` callback below.
   export async function confirmPin({ title, category, content, nodePositions = [], onStamped } = {}) {
     if (!content) return null;
+    // A pin made here would cache the display copy and stamp a node whose
+    // save is refused, orphaning it on the next launch: not made at all.
+    if (guarded) { onNotice(NEWER_VERSION_LINE); return null; }
     const positions = nodePositions;
     let pinContent = content;
     try {
@@ -1225,8 +1339,20 @@
   export function reloadFromContent(newJson) {
     if (!editor || editor.isDestroyed) return;
     try {
-      const parsed = typeof newJson === "string" ? JSON.parse(newJson) : newJson;
-      if (!parsed) return;
+      const stored = typeof newJson === "string" ? JSON.parse(newJson) : newJson;
+      if (!stored) return;
+      // The page's Y state is one this build cannot hold (see yGuard): a
+      // readable content_json says nothing about it, and applying one would
+      // lift the guard over that Y state. The readable copy shown stays.
+      if (yGuard && yGuard.pageId === pageId) return "same";
+      // Judged on the RAW pull, before the compare below: its normalise
+      // parses through this schema, which drops unknown attrs, so a newer
+      // build's copy differing only in those compared "same" and the old
+      // copy stayed open and editable over it. The verdict is applied only
+      // with the copy it describes, so it is taken here and set below.
+      const migrated = migrateDoc(stored);
+      const parts = unreadableParts(migrated, editor.schema);
+      const parsed = parts.length > 0 ? readableCopy(migrated, editor.schema) : migrated;
       // Like with like: the stored copy as a load would leave it, with the
       // derived ids an old page gets (pull-reload.js, comparablePair).
       const { current, incoming } = comparablePair({
@@ -1236,8 +1362,27 @@
       // Never over unsaved typing: a pull inside the save's one second used
       // to replace the newest words with the older stored copy (pull-reload.js).
       // "deferred" goes back to the host, which saves and reads again.
-      const decision = pullReload({ pendingSave: !!saveTimer, current, incoming });
+      // A newer build's copy arriving over a page this build could hold is
+      // applied even when it looks the same once parsed: what this build
+      // cannot see is exactly what differs. Over a page already guarded the
+      // usual compare decides, so the same pull is not re-applied each round.
+      // And it wins over a pending save too (newer-pull.js): "deferred" sent
+      // the host to save this build's copy over the newer one, which page
+      // blobs settle by last write, and the newer device's blocks were gone
+      // on both. The unsaved typing is kept aside instead (kept-unsaved.js).
+      const { decision, keepLocal } = newerPullDecision({
+        unreadable: parts.length > 0, guarded, pendingSave: !!saveTimer, current, incoming,
+      });
       if (decision !== "apply") return decision;
+      let kept = null;
+      if (keepLocal) {
+        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+        kept = keepUnsaved(safeStorage(), {
+          pageId, json: JSON.stringify(editor.getJSON()), text: editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n", " "),
+        });
+        console.warn(`page ${pageId}: a newer version's copy arrived over unsaved typing; the typing is kept on this device, not saved over it`);
+      }
+      judgeFormat(migrated, pageId, editor.schema, { kept });
       const wasFocused = editor.isFocused;
       const { from, to } = editor.state.selection;
       // emitUpdate: false → don't fire onUpdate, so this load doesn't
@@ -1245,6 +1390,7 @@
       // through the op_log and into another sync round-trip).
       setContentAsLoad(editor, parsed, false);
       pulledJson = JSON.stringify(editor.getJSON());
+      editor.setEditable(!locked(), false);
       // Restore cursor position if the doc is still long enough. Falls
       // back to end-of-doc if the new content is shorter.
       try {
@@ -1301,6 +1447,7 @@
    */
   export function appendNodesToDoc(nodes) {
     if (!editor || !Array.isArray(nodes) || nodes.length === 0) return 0;
+    if (guarded) return 0;
 
     // Snapshot existing top-level nodes' shape (pinId- and blockId-agnostic:
     // a block on the page has an id, the carried copy of it has none).
@@ -1323,6 +1470,13 @@
         // the node and the page that holds it becomes the pin's owner.
         const key = shapeKey(json);
         if (existingKeys.has(key)) continue;
+        // nodeFromJSON drops attrs it cannot name and throws on a type: a
+        // node this build cannot hold would land lossy, so it does not land.
+        // Callers that know pins skip a newer pin whole (pinToNodes' schema).
+        if (!canHold({ type: "doc", content: [json] }, editor.schema)) {
+          console.warn("appendNodesToDoc: skipping a node made by a newer version", json?.type);
+          continue;
+        }
         built.push(editor.state.schema.nodeFromJSON(json));
         existingKeys.add(key);
       } catch (err) {
@@ -1397,7 +1551,7 @@
    * a marker exists is a no-op. Calling with a new whatMatters updates in place.
    */
   export function stampDayMarker(date, whatMatters) {
-    if (!editor) return;
+    if (!editor || guarded) return;
     const desired = whatMatters || "";
     const markers = getDayMarkers();
     const existing = markers.find((m) => m.date === date);
@@ -1461,6 +1615,9 @@
    * page this editor is not showing.
    */
   export function spliceNodeAtPinId(pinId, newNodeJson) {
+    // False sends the pin edit route on to the stored page, which refuses a
+    // page this build cannot hold too (pin-edit-route.js).
+    if (guarded) return false;
     return replacePinRunInEditor(editor, pinId, newNodeJson);
   }
 
@@ -1485,7 +1642,7 @@
    * caller to the row instead of letting the rename vanish.
    */
   export function setBlockTitleAtPinId(pinId, title) {
-    if (!editor || !pinId) return false;
+    if (!editor || !pinId || guarded) return false;
     const matches = collectNodesByPinId(pinId);
     if (matches.length === 0) return false;
     const { node, pos } = matches[0];
@@ -1553,7 +1710,7 @@
   // the host has provisioned the new lineage and page so the source
   // page retains a real reference when the user comes back.
   export async function linkPendingPageRef(label, newPageId) {
-    if (!editor || !newPageId) return false;
+    if (!editor || !newPageId || guarded) return false;
     const target = (label || "").trim();
     if (!target) return false;
     let updated = false;

@@ -237,7 +237,8 @@
     mentionOptionsOf,
     MentionCommandPluginKey,
   } from "../lib/extensions/mention-command.js";
-  import { blockSheetRows } from "./block-sheet-model.js";
+  import { blockSheetRows, closedPageKeeps } from "./block-sheet-model.js";
+  import { formatGuardedOn } from "../lib/canvas-mark.js";
   import { chartDraft, withKind, chartCanCommit, chartAttrs } from "./chart-draft.js";
   import { pinIntent, pinRefusal } from "./pin-intent.js";
   import { stampedPinIds } from "../lib/pin-node.js";
@@ -294,6 +295,7 @@
   import { navBack, subscribe as navSubscribe } from "../lib/navstack.js";
   import { pageAddress } from "../lib/page-address.js";
   import { buildCarryForwardNodes, pinToNodes } from "../lib/pin-carry-forward.js";
+  import { appSchema, appCanHold } from "../lib/app-schema.js";
   import { pinMoreSheet } from "./pin-more-sheet.js";
   import { pinRowLabel } from "./pin-label.js";
   import { getLocalDateStr } from "../lib/utils.js";
@@ -319,6 +321,8 @@
   import {
     getOrCreateToday,
     getLocalToday,
+    // The kept-typing copy's one write (keptOnNewPage).
+    savePageContent,
     getPage,
     getCanonicalTrailPage,
     createNewPage,
@@ -835,7 +839,9 @@
   function putPinOnPage(pin) {
     if (!pin || readonly || !core?.appendNodesToDoc) return;
     const titled = { ...pin, title: (pin.title || "").trim() || pinDisplayTitle(pin) };
-    const nodes = pinToNodes(titled, { keepPinIds: true });
+    // Nothing, rather than a lossy or half copy, for a pin a newer build
+    // made (pinToNodes' schema, the desktop panel's call since 2f7fb6fe).
+    const nodes = pinToNodes(titled, { keepPinIds: true, schema: appSchema() });
     if (nodes.length === 0) return;
     const landed = core.appendNodesToDoc(nodes) ?? 0;
     if (pushed[pushed.length - 1]?.kind === "pins") popScreen();
@@ -1854,9 +1860,12 @@
     // no ShellApp test reaches it; the refusal itself is held by main's
     // pin-edit-route.test.js ("does not write the row when the page holds
     // the node but the edit cannot go into it").
+    // The whole run, not its first block: the first can be a divider,
+    // which carries no pinId (pin-run.js), and writePinEdit checks the
+    // page it splices against the schema before it writes.
     const nodeFor = isNote
       ? (held) => (written = textIntoNode(held, draftContent))
-      : () => stamped[0] ?? null;
+      : () => (stamped.length ? { type: "doc", content: stamped } : null);
     const sourceId = typeof pin.source_page_id === "string" ? pin.source_page_id : "";
     const onOpenPage = !!sourceId && sourceId === page?.id;
     const liveNode = onOpenPage ? findPinNode(core?.getEditor?.()?.getJSON?.(), pin.id) : null;
@@ -1878,6 +1887,8 @@
           await savePageContentWithPinRefresh(id, lastSaved);
         },
         updateRow: updatePinContent,
+        // A stored page a newer build made is never written here.
+        canHoldPage: appCanHold,
         onPageWritten: (id) => {
           if (id !== page?.id || !lastSaved) return;
           // Patched in place, never reassigned (refreshOpenPage's rule): a
@@ -1920,10 +1931,11 @@
       // A page that no longer holds the node has nowhere to put the title:
       // saving it back unchanged would report a rename that landed nowhere.
       if (!findPinNode(doc, pin.id)) return false;
-      await savePageContentWithPinRefresh(
-        pin.source_page_id,
-        JSON.stringify(withTitleAtPinId(doc, pin.id, title)),
-      );
+      // The node can be a type with no title slot (pin-rename.js says why);
+      // the walk then hands back the same doc, and the rename did not land.
+      const titled = withTitleAtPinId(doc, pin.id, title, appSchema());
+      if (titled === doc) return false;
+      await savePageContentWithPinRefresh(pin.source_page_id, JSON.stringify(titled));
       return true;
     } catch (err) {
       console.error("shell: could not rename the pin on its page", err);
@@ -4509,7 +4521,14 @@
   // a pure DOM question the core answers without knowing about readonly.
   // Withholding it in `rowsFor`'s filter is the same answer at a different
   // seam, and it fails closed the way the allowlist is meant to.
-  const READONLY_ROWS = new Set(["copy", "pin", "unpin"]);
+  // The allowlist itself is closedPageKeeps (block-sheet-model.js), which
+  // also holds the page a newer build made to copy alone.
+
+  /** EditorCore's last word on the stored page's format, relayed by
+   *  PageScreen (which shows the line). A guarded page refuses every save,
+   *  so the sheet must not offer rows that write. */
+  let formatReport = $state(null);
+  const formatGuarded = $derived(formatGuardedOn(formatReport, page?.id));
 
   /** The rows for a block, or [] for none. A plain function rather than
    *  only a $derived because the open handlers have to know whether there
@@ -4547,7 +4566,7 @@
     }).filter(
       (row) =>
         BLOCK_ROW_ACTIONS[row.id] &&
-        (!readonly || READONLY_ROWS.has(row.id)) &&
+        closedPageKeeps(row.id, { readonly, guarded: formatGuarded }) &&
         (row.id !== "pin" || keepable),
     );
   }
@@ -5738,6 +5757,20 @@
     }
   }
 
+  /** The writer's typing a newer build's copy arrived over (kept-offer.js),
+   *  put on a new page today: saved before it is adopted, so the editor
+   *  loads it as stored, the way the desktop's capture does. Today by the
+   *  backend's clock, like `+`. */
+  async function keptOnNewPage(doc) {
+    const result = await createNewPage(clockDay);
+    const row = result?.page ?? null;
+    if (!row?.id) return false;
+    const json = JSON.stringify(doc);
+    await savePageContent(row.id, json);
+    await adoptPage({ ...row, content_json: json });
+    return true;
+  }
+
   /** `+`. See the section header for why it always writes on today. */
   async function newPage() {
     try {
@@ -5980,7 +6013,8 @@
       return true;
     });
 
-    const nodes = buildCarryForwardNodes(unique);
+    // A pin a newer build made is skipped whole; the others still land.
+    const nodes = buildCarryForwardNodes(unique, { schema: appSchema() });
     if (nodes.length === 0) return;
     const landed = core?.appendNodesToDoc?.(nodes) ?? 0;
     if (landed > 0) showToast(carryForwardMessage({ trailName: loadedTrailName }));
@@ -6482,6 +6516,7 @@
 {#snippet rootView()}
   {#if active === "page"}
     <PageScreen
+      onFormatGuard={(report) => { formatReport = report; }}
       todayDateStr={clockDay}
       {todayPageId}
       dateLabel={dateLabel ?? model.dateLabel}
@@ -6496,6 +6531,7 @@
       trailMode={loadedTrailMode}
       {allowEarlierEdits}
       onEarlierChoice={runEarlierChoice}
+      onKeptCopy={keptOnNewPage}
       {page}
       {keyboardOpen}
       stripRow={toolbar.strip !== "none"}

@@ -58,15 +58,20 @@
     getSetting,
     setSetting,
     emitTrailMutated,
+    savePageContent,
   } from "../lib/api.js";
   import { buildCarryForwardNodes } from "../lib/pin-carry-forward.js";
+  import { appSchema } from "../lib/app-schema.js";
   import { recordAppearance, bumpAppearance, getAppearance, hasAppearance } from "../lib/rail-appearance.js";
   import { escapeReturnsToPage } from "../lib/escape-to-page.js";
   import { pageNavStep } from "../lib/page-nav-keys.js";
   import { SYNC_JOINED } from "../lib/sync-joined.js";
   import { pinsPanelPlacement, dockedSheetWidth, DOCK_PANEL_WIDTH } from "../lib/pins-dock.js";
   import { pageReadonly, earlierPageMark } from "../shell/page-writable.js";
-  import { captureNodes, linkFor, applyWhenReady } from "../lib/desktop-actions.js";
+  import { canvasMark, formatGuardedOn } from "../lib/canvas-mark.js";
+  import { linkFor, applyWhenReady } from "../lib/desktop-actions.js";
+  import { placeCapture } from "../lib/capture-place.js";
+  import { heldKept, keptOffer } from "../lib/kept-offer.js";
   import { writeClipboard } from "../lib/clipboard-write.js";
   import { watchTextFocus } from "../lib/text-focus.js";
   import { earlierEdits, loadEarlierEdits, setEarlierEdits } from "../lib/earlier-edits-flag.js";
@@ -245,17 +250,26 @@
   // the phone's own, instead of a copy here that had to be kept in step.
   // The leading guards keep this tree's two stricter edges: no page, and an
   // undated page off a continuous trail, are not writable here.
+  // The editor's last word on the stored page's format (EditorCore's
+  // onFormatGuard): a page made by a newer build is read-only here too, so
+  // the focus field, capture and the pin panel's "put on page" stand down
+  // with the editor (src/lib/canvas-mark.js).
+  let formatReport = $state(null);
+  let formatGuarded = $derived(formatGuardedOn(formatReport, page?.id));
   let isWritable = $derived(
     !!page &&
       (!!page.date || currentTrailMode === "continuous") &&
-      !pageReadonly({ page, trailMode: currentTrailMode, todayDateStr: todayStr, todayPageId, allowEarlierEdits })
+      !pageReadonly({ page, trailMode: currentTrailMode, todayDateStr: todayStr, todayPageId, allowEarlierEdits }) &&
+      !formatGuarded
   );
 
   // What the canvas says an earlier page allows, and its ways on (story S3):
   // the same function the phone renders, from the same inputs as isWritable.
-  let earlierMark = $derived(
-    page ? earlierPageMark({ page, trailMode: currentTrailMode, todayDateStr: todayStr, todayPageId, allowEarlierEdits }) : null
-  );
+  // A newer build's page says that instead (canvasMark).
+  let earlierMark = $derived(canvasMark({
+    earlier: page ? earlierPageMark({ page, trailMode: currentTrailMode, todayDateStr: todayStr, todayPageId, allowEarlierEdits }) : null,
+    guarded: formatGuarded,
+  }));
   // A launch's ask of this page (0.8.3, App.svelte's drainDesktopActions):
   // applied once, and only when the page it names is the one on screen and
   // its editor is up — continueFocus loads asynchronously.
@@ -266,15 +280,16 @@
     if (!page || page.id !== intent.pageId || !flowModeRef) return;
     appliedIntentSeq = intent.seq;
     if (intent.capture) {
-      if (!isWritable) console.warn("capture: today's page is not writable");
-      else {
+      // Today's page when it can take the line; a new page today when it
+      // cannot (made by a newer version, or an editor that never came up),
+      // never nowhere (src/lib/capture-place.js says why).
+      placeCapture(intent.capture, {
+        writable: isWritable,
         // The editor may still be mounting (a page opened from memory):
         // appendNodesToDoc answers 0 until it is up, so it is tried again.
-        const nodes = captureNodes(intent.capture);
-        applyWhenReady(() => flowModeRef?.appendNodesToDoc?.(nodes)).then((took) => {
-          if (!took) console.warn("capture: the page's editor never took the line");
-        });
-      }
+        append: (nodes) => applyWhenReady(() => flowModeRef?.appendNodesToDoc?.(nodes)),
+        newPageWith: captureOnNewPage,
+      });
     }
     if (intent.attach) flowModeRef.attachFromPath?.(intent.attach);
     if (intent.revealPin) {
@@ -284,6 +299,38 @@
       reveal();
     }
   });
+
+  /** A new page today holding a captured line, saved before it opens so
+   *  the editor loads it as stored, then opened (capture-place.js). */
+  async function captureOnNewPage(doc) {
+    const today = getLocalDateStr();
+    const created = await createNewPage(today);
+    if (!created?.page?.id) return false;
+    const json = JSON.stringify(doc);
+    await savePageContent(created.page.id, json);
+    created.page.content_json = json;
+    await loadPage(created, today);
+    return true;
+  }
+
+  // Typing a newer build's copy arrived over (EditorCore keeps it on this
+  // device and reports it as `kept`): the page says so and offers it on a
+  // new page today, so it is never kept where nobody knows to look
+  // (src/lib/kept-offer.js).
+  let keptHeld = $state(null);
+  let keptTaken = $state(null);
+  let keptLine = $derived(keptOffer(keptHeld, page?.id, { taken: keptTaken }));
+
+  async function copyKept() {
+    const offer = keptLine;
+    const at = keptHeld?.kept?.at ?? null;
+    if (!offer) return;
+    try {
+      if (await captureOnNewPage(offer.doc)) keptTaken = at;
+    } catch (err) {
+      console.error("kept typing: a new page for it failed:", err);
+    }
+  }
 
   async function runEarlierChoice(id) {
     if (id === "today") { await loadToday(); return; }
@@ -835,7 +882,8 @@
     const seen = new Set();
     pins = pins.filter(p => { if (seen.has(p.id)) return false; seen.add(p.id); return true; });
 
-    const nodes = buildCarryForwardNodes(pins);
+    // A pin a newer build made is skipped whole (pinToNodes' schema).
+    const nodes = buildCarryForwardNodes(pins, { schema: appSchema() });
     if (nodes.length > 0) {
       flowModeRef?.appendNodesToDoc?.(nodes);
     }
@@ -1500,6 +1548,15 @@
             {/each}
           </p>
         {/if}
+        {#if keptLine}
+          <p class="earlier-mark label" data-mark={keptLine.kind}>
+            <span>{keptLine.text}</span>
+            {#each keptLine.choices as choice (choice.id)}
+              <span aria-hidden="true"> · </span>
+              <button type="button" class="earlier-choice" data-choice={choice.id} onclick={copyKept}>{choice.label}</button>
+            {/each}
+          </p>
+        {/if}
         <WhatMattersNow
           pageId={page.id}
           value={page.what_matters_now}
@@ -1553,6 +1610,7 @@
           lineageId={page.lineage_id || null}
           onPinCreated={() => { pinRefreshToken += 1; loadPinCount(); }}
           onDocChange={(json) => editorDoc = json}
+          onFormatGuard={(report) => { formatReport = report; keptHeld = heldKept(keptHeld, report); }}
           onWordCount={(c) => currentWordCount = c}
           onCreateSubtrail={handleCreateSubtrail}
           onMentionNavigate={handleMentionNavigate}

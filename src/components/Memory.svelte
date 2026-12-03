@@ -8,6 +8,7 @@
   import ThreadPageView from "./ThreadPageView.svelte";
   import TrailMap from "./TrailMap.svelte";
   import { getFocusesForDate, getTrailPageCounts, getTrailPinCounts, updatePinAutoInsert, updatePinScope, updatePinStatus, getThread, searchPages, getGroundData, getLineages, getSetting, setSetting, getPins, updatePinContent, deletePin, getPageForMention, loadPageContentForModal, savePageContentWithPinRefresh } from "../lib/api.js";
+  import { appCanHold } from "../lib/app-schema.js";
   import { writePinEdit, textIntoNode } from "../lib/pin-edit-route.js";
   import { pinTitleAuthority } from "../lib/pin-title-authority.js";
   import { buildTreeList } from "../lib/trail-utils.js";
@@ -611,6 +612,8 @@
     loadPage: loadPageContentForModal,
     savePage: savePageContentWithPinRefresh,
     updateRow: updatePinContent,
+    // A stored page a newer build made is never written here.
+    canHoldPage: appCanHold,
   };
   let pinNotice = $state("");
 
@@ -618,7 +621,9 @@
     const pin = pinById(pinId);
     if (!pin || !newNode) return;
     if (!contentChanged && !titleChanged) return;
-    const newDoc = { type: "doc", content: [newNode] };
+    // A pin over several blocks comes back from the modal as a doc of
+    // them already; wrapped again, the row held a doc inside a doc.
+    const newDoc = newNode.type === "doc" ? newNode : { type: "doc", content: [newNode] };
     const nextContent = contentChanged ? JSON.stringify(newDoc) : pin.content;
     const nextTitle = titleChanged ? newTitle : pin.title;
     const landed = await writePinEdit({

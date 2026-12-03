@@ -2,6 +2,14 @@ import { Node, mergeAttributes } from "@tiptap/core";
 import { SvelteNodeViewRenderer } from "svelte-tiptap";
 import AttachmentBlock from "../../components/AttachmentBlock.svelte";
 
+// The values this build knows for `kind` and `display`. A file chip and an
+// image are the two kinds (dropped-files.js, AttachmentBlock.svelte);
+// `display` is legacy but still honoured. The content-format check
+// (src/lib/content-format.js) reads these to tell a newer build's value
+// from one of ours.
+export const ATTACHMENT_KINDS = Object.freeze(["file", "image"]);
+export const ATTACHMENT_DISPLAYS = Object.freeze(["block", "inline"]);
+
 export const Attachment = Node.create({
   name: "attachment",
   // Schema-inline (like localImage) so a file flows inside a text line as a

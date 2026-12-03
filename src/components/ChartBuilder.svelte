@@ -12,7 +12,7 @@
   import Modal from "../lib/ui/Modal.svelte";
   import Button from "../lib/ui/Button.svelte";
   import SegmentedControl from "../lib/ui/SegmentedControl.svelte";
-  import { emptySource } from "../lib/extensions/chart.js";
+  import { emptySource, chartBuilderOpens } from "../lib/extensions/chart.js";
   import { renderMermaidInto } from "../lib/extensions/chart-render.js";
   import ChartFormFlowchart from "./chart/ChartFormFlowchart.svelte";
   import ChartFormMindmap from "./chart/ChartFormMindmap.svelte";
@@ -90,9 +90,17 @@
     };
   });
 
+  // A chart whose kind this build does not know has no form here, and a
+  // save would rewrite it as one of ours: the builder does not open on it,
+  // and hands the request back (chartBuilderOpens).
+  let refused = $derived(!!builderState && !chartBuilderOpens(builderState));
+  $effect(() => {
+    if (refused) onCancel();
+  });
+
   // Re-seed on each open.
   $effect(() => {
-    if (builderState) {
+    if (builderState && !refused) {
       const inboundKind = builderState.attrs?.kind || "flowchart";
       const inboundSource = builderState.attrs?.source && Object.keys(builderState.attrs.source).length > 0
         ? deepClone(builderState.attrs.source)
@@ -133,7 +141,7 @@
   });
 </script>
 
-{#if builderState}
+{#if builderState && !refused}
   <Modal open={true} title="chart" onClose={onCancel}>
     <div class="builder">
       <input

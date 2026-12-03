@@ -101,7 +101,10 @@ describe("pullReload", () => {
 describe("both hosts follow a deferred pull with a save and a second read", () => {
   const read = (f) => readFileSync(`${process.cwd()}/${f}`, "utf8");
   it("EditorCore returns the decision", () => {
-    expect(read("src/components/editor/EditorCore.svelte")).toMatch(/const decision = pullReload\(\{ pendingSave: !!saveTimer, current, incoming \}\);\s*if \(decision !== "apply"\) return decision;/);
+    // Through newer-pull.js, which hands a readable pull to pullReload with
+    // the pending save, and applies a newer build's copy over it.
+    expect(read("src/components/editor/EditorCore.svelte")).toMatch(/const \{ decision, keepLocal \} = newerPullDecision\(\{[^;]*pendingSave: !!saveTimer, current, incoming,?\s*\}\);\s*if \(decision !== "apply"\) return decision;/);
+    expect(read("src/lib/editor/newer-pull.js")).toMatch(/pullReload\(\{ pendingSave: !!pendingSave && !guarded, current, incoming \}\)/);
   });
   it("the desktop page and the phone shell save and read again on deferred", () => {
     expect(read("src/components/Page.svelte")).toMatch(/=== "deferred"[\s\S]{0,200}flushPendingSave/);

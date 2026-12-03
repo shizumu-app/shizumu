@@ -20,16 +20,27 @@
 // drop out of the pin at the next save while staying on the page.
 
 import { holdsPin } from "./pin-node.js";
+import { PINNABLE_TYPES } from "./extensions/pin-id.js";
+
+const PINNABLE = new Set(PINNABLE_TYPES);
 
 /** The id rides on every block that replaces the pin's. A doc rebuilt by
  *  a serializer can come back without the attr, and a page spliced with
  *  no pinId in it is a pin orphaned by its own save.
+ *
+ *  Every block that CAN carry it, that is: the types pinId is declared on
+ *  (pin-id.js PINNABLE_TYPES). A divider, a day marker or a date separator
+ *  in an edited pin stays as it is. Stamped, it went into the stored page
+ *  as raw JSON with an attr this build's schema does not declare, and the
+ *  format guard (content-format.js) then opened the writer's own page
+ *  read-only as one made by a newer version (review of 1.0, 2026-11-30).
+ *  Such a block stays on the page where the writer put it; the save's
+ *  refresh leaves it out of the pin, as it always did for a divider.
  *  @param {any[]} nodes  @param {string} pinId */
 export function stampPinRun(nodes, pinId) {
-  return trimScaffolding(Array.isArray(nodes) ? nodes.filter(Boolean) : []).map((n) => ({
-    ...n,
-    attrs: { ...(n.attrs || {}), pinId },
-  }));
+  return trimScaffolding(Array.isArray(nodes) ? nodes.filter(Boolean) : []).map((n) =>
+    PINNABLE.has(n.type) ? { ...n, attrs: { ...(n.attrs || {}), pinId } } : n,
+  );
 }
 
 /** An empty paragraph at either END of an edited pin is the editor's, not
@@ -83,7 +94,10 @@ export function findPinRun(doc, pinId) {
  */
 export function withPinRun(doc, pinId, nodes) {
   const replacement = stampPinRun(nodes, pinId);
-  if (!doc || typeof doc !== "object" || replacement.length === 0) return doc;
+  // A replacement with no block that can carry the id (a pin edited down
+  // to a divider) would leave the page holding no node of the pin: the
+  // pin orphaned by its own save. Treated as empty.
+  if (!doc || typeof doc !== "object" || !replacement.some((n) => holdsPin(n, pinId))) return doc;
   let placed = false;
   const walk = (n) => {
     if (!Array.isArray(n?.content)) return n;
@@ -137,7 +151,7 @@ export function replacePinRunInEditor(editor, pinId, json) {
   // One node, a list, or a doc of several: the shapes the pin screen and
   // the desktop modal hand back.
   const replacement = stampPinRun(pinContentNodes(json), pinId);
-  if (replacement.length === 0) return false;
+  if (!replacement.some((n) => holdsPin(n, pinId))) return false;
   const ranges = pinRunRanges(editor.state.doc, pinId);
   if (ranges.length === 0) return false;
   try {

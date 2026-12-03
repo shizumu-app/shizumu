@@ -74,6 +74,25 @@ export const BLOCK_ACTION_LABELS = {
 // a given row followed.
 const MOVE_IDS = ["move-up", "move-down"];
 
+/** Rows a read-only page still offers: copy reads, and a past page's block
+ *  stays pinnable (the desktop's rule; ShellApp's READONLY note says what
+ *  the stamp costs). An allowlist, so a row added later is withheld from a
+ *  closed page until someone decides otherwise. */
+const READONLY_KEEPS = new Set(["copy", "pin", "unpin"]);
+
+/** Rows a page made by a newer version still offers: copy alone. Pin and
+ *  unpin stamp the page, and EditorCore refuses every save of a page this
+ *  build cannot hold, so on the A16 (2026-11-30) pin did nothing and said
+ *  nothing, and delete took a line off the screen that came back on reopen. */
+const GUARDED_KEEPS = new Set(["copy"]);
+
+/** closedPageKeeps(id, { readonly, guarded }) -> may this row show. */
+export function closedPageKeeps(id, { readonly = false, guarded = false } = {}) {
+  if (guarded) return GUARDED_KEEPS.has(id);
+  if (readonly) return READONLY_KEEPS.has(id);
+  return true;
+}
+
 /**
  * blockSheetRows({ activeBlock, canPin, hasTitleSlot, convertTargets })
  *   -> {id, label}[]

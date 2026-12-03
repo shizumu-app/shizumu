@@ -8,6 +8,8 @@ a private writing app where you write to think.
 
 [website](https://shizumu.app) · [try it in your browser](https://shizumu.app/try/) · [download](https://shizumu.app/#download)
 
+[![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
+
 ## quick start
 
 ```bash

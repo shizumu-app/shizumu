@@ -3,6 +3,7 @@
 // wherever it sits, and nothing else in the doc moves.
 import { describe, it, expect } from "vitest";
 import { withTitleAtPinId, withNodesAtPinId } from "../pin-rename.js";
+import { appSchema, appCanHold } from "../../lib/app-schema.js";
 
 const para = (t) => ({ type: "paragraph", content: [{ type: "text", text: t }] });
 
@@ -64,6 +65,35 @@ describe("withTitleAtPinId", () => {
     // rename. Same shape in, same shape out.
     const doc = { type: "doc", content: [para("only prose")] };
     expect(withTitleAtPinId(doc, "missing", "new")).toEqual(doc);
+  });
+});
+
+describe("withTitleAtPinId against the app's schema", () => {
+  // The node route is reached behind pinTitleAuthority, which reads the pin
+  // ROW. The node on the page can be a type with no blockTitle slot (a
+  // board converted to a paragraph since it was pinned), and the walk is
+  // raw JSON: writing the slot there put paragraph.blockTitle into the
+  // stored page, and this build's format guard then opened the writer's own
+  // page read-only as made by a newer version. pin-title-attr.js's
+  // declaresAttr decides, against the real schema the guard checks.
+  it("leaves a paragraph carrying the pinId alone, and hands back the same doc", () => {
+    const doc = { type: "doc", content: [{ type: "paragraph", attrs: { pinId: "a" }, content: [{ type: "text", text: "ibis" }] }] };
+    const out = withTitleAtPinId(doc, "a", "birds", appSchema());
+    // Same reference: the caller reads it as "nowhere to put the title"
+    // and says the rename did not save, instead of saving the page back.
+    expect(out).toBe(doc);
+    expect(out.content[0].attrs.blockTitle).toBeUndefined();
+    expect(appCanHold(out)).toBe(true);
+  });
+
+  it("still titles a board, which declares the slot, and the page stays one this build holds", () => {
+    const doc = {
+      type: "doc",
+      content: [{ type: "blockquote", attrs: { pinId: "a" }, content: [{ type: "paragraph", content: [{ type: "text", text: "q" }] }] }],
+    };
+    const out = withTitleAtPinId(doc, "a", "said", appSchema());
+    expect(out.content[0].attrs.blockTitle).toBe("said");
+    expect(appCanHold(out)).toBe(true);
   });
 });
 

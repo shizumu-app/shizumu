@@ -22,9 +22,10 @@
   import { navPush, navClose } from "../../lib/navstack.js";
   import { Editor } from "@tiptap/core";
   import { PIN_EDITOR_EXTENSIONS } from "../../lib/render/shared-extensions.js";
-  import { migrateListSchema } from "../../lib/extensions/migrate-list-schema.js";
-  import { migrateRecipeSchema } from "../../lib/extensions/migrate-recipe-schema.js";
-  import { migrateQASchema } from "../../lib/extensions/migrate-qa-schema.js";
+  import { migrateDoc } from "../../lib/extensions/migrate-doc.js";
+  import { canHold, readableCopy, NEWER_VERSION_LINE } from "../../lib/content-format.js";
+  import { appSchema } from "../../lib/app-schema.js";
+  import { withHeadTitle } from "../../lib/pin-title-attr.js";
   import { resolvePinDivergence, getPage, attachmentOpen } from "../../lib/api.js";
   import { attachmentMetaOf, isFilePin } from "../../lib/pin-display.js";
   import Chip from "../../lib/ui/Chip.svelte";
@@ -84,6 +85,18 @@
   let dirty = $state(false);
   let openBacklinks = $state(false);
 
+  // A pin made by a newer build holds a node, mark, attr or value this build
+  // cannot name (src/lib/content-format.js). Its editor would drop them and
+  // a save would write the loss to the pin's page and row, so it opens
+  // read-only from a display copy, says why, and closing it saves nothing.
+  // Plain-text content and file pins are always ours.
+  let migratedContent = $derived.by(() => {
+    if (isFile) return null;
+    const raw = parseContent(pin.content);
+    return typeof raw === "object" ? migrateDoc(raw) : raw;
+  });
+  let newerVersion = $derived(!!migratedContent && typeof migratedContent === "object" && !canHold(migratedContent, appSchema()));
+
   function parseContent(content) {
     // The Rust refresh_pin_caches hook stores bare-node JSON (e.g. a list or
     // blockquote node, not a doc wrapper). Older pins may already be doc-
@@ -117,8 +130,7 @@
     // correctly through UnifiedListExtensions. Also rewrite legacy
     // algorithmBlock to recipeBlock, and flat-paragraph qaBlocks to the
     // new qaPair-nested shape.
-    const raw = parseContent(pin.content);
-    const content = typeof raw === "object" ? migrateQASchema(migrateRecipeSchema(migrateListSchema(raw))) : raw;
+    const content = newerVersion ? readableCopy(migratedContent, appSchema()) : migratedContent;
     editor = new Editor({
       element: editorEl,
       // READONLY_EXTENSIONS is the canonical schema — the pin modal needs
@@ -130,8 +142,8 @@
       // a focused pin-edit dialog.
       extensions: PIN_EDITOR_EXTENSIONS,
       content,
-      editable: true,
-      onUpdate: () => { dirty = true; },
+      editable: !newerVersion,
+      onUpdate: () => { if (!newerVersion) dirty = true; },
     });
   });
 
@@ -177,7 +189,7 @@
       onClose();
       return;
     }
-    if (!editor) {
+    if (!editor || newerVersion) {
       onClose();
       return;
     }
@@ -214,11 +226,12 @@
         // Override blockTitle on the spliced node so the source's attr
         // matches what the user typed, regardless of whether the editor's
         // own title slot was also touched. On a pin of several blocks the
-        // title lives on the first, as the stored row's does.
-        if (titleChanged) {
-          const head = newNode.type === "doc" ? newNode.content[0] : newNode;
-          head.attrs = { ...(head.attrs || {}), blockTitle: newTitle };
-        }
+        // title lives on the first, as the stored row's does. Only where
+        // the head's type declares blockTitle: on a paragraph or heading
+        // it was an attr the schema lacks, spliced raw into the page, which
+        // the format guard then locked (pin-title-attr.js). Those titles
+        // live on the row, which the panel and memory write.
+        if (titleChanged) newNode = withHeadTitle(newNode, newTitle, appSchema());
         await onSave(newNode, newTitle, contentChanged || titleChanged, titleChanged);
       }
     }
@@ -334,6 +347,7 @@
           class="modal-title-input selectable"
           type="text"
           bind:value={title}
+          readonly={newerVersion}
           placeholder="the real blocker was scope, not time"
           spellcheck="false"
         />
@@ -392,6 +406,10 @@
       </div>
     {/if}
 
+    {#if newerVersion}
+      <p class="modal-format-line label" data-mark="newer-version">{NEWER_VERSION_LINE}</p>
+    {/if}
+
     {#if isFile}
       <div class="file-preview">
         <span class="file-icon-large">📎</span>
@@ -415,7 +433,7 @@
         {/if}
       </div>
       <div class="modal-actions-right">
-        {#if canInject}
+        {#if canInject && !newerVersion}
           <Button variant="subtle" onClick={onInject}>inject here</Button>
         {/if}
         <Button variant="ghost" onClick={handleDelete}>delete</Button>
@@ -453,6 +471,15 @@
       max-height: calc(var(--app-height, 100dvh) - 2rem);
       border-radius: 0.875rem;
     }
+  }
+
+  /* The earlier-day line's voice (Page.svelte .earlier-mark): small,
+     soft, a statement rather than an alert. */
+  .modal-format-line {
+    margin: 0;
+    padding: 0 1.25rem 0.5rem;
+    font-size: 0.6875rem;
+    color: var(--ink-soft);
   }
 
   .modal-head {

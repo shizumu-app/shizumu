@@ -7,7 +7,7 @@
 // zone while this module's body evaluates, and the app crashes at startup —
 // in production bundles first, where module order differs from dev. Keep
 // them as function declarations, or break the cycle into a third module.
-import { assembleMermaid, loadMermaid, peekMermaidPromise } from "./chart.js";
+import { assembleMermaid, loadMermaid, peekMermaidPromise, isKnownChartKind, NEWER_CHART_LABEL, placeholderEl } from "./chart.js";
 
 /**
  * Shared Mermaid render — the single place that turns structured chart
@@ -27,6 +27,12 @@ let renderCounter = 0;
 
 export async function renderMermaidInto(el, { kind, source, idPrefix = "chart" }) {
   if (!el) return { ok: false };
+  // A kind a newer build made: said as such, rather than "empty chart",
+  // which reads as a chart with nothing in it. Mermaid is not even loaded.
+  if (kind != null && !isKnownChartKind(kind)) {
+    el.replaceChildren(placeholderEl("chart-loading", NEWER_CHART_LABEL));
+    return { ok: false };
+  }
   const mermaid = await loadMermaid();
   const syntax = assembleMermaid({ kind, source });
   if (!syntax.trim()) {

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { pinModalFor, pinForModal, pinEditRoute, findPinNode, textIntoNode, writePinEdit } from "../pin-edit-route.js";
+import { appCanHold } from "../app-schema.js";
 
 const node = { type: "paragraph", attrs: { pinId: "p1" }, content: [{ type: "text", text: "ibis" }] };
 const docRow = { id: "p1", object_type: "note", content: JSON.stringify({ type: "doc", content: [node] }) };
@@ -111,5 +112,45 @@ describe("writePinEdit", () => {
     expect(landed).toBe("row");
     expect(deps.updateRow).toHaveBeenCalledWith("p1", "row text", "t");
     expect(deps.savePage).not.toHaveBeenCalled();
+  });
+  // Review of the 1.0 format guard (2026-11-30): the source step splices raw
+  // JSON into the stored page, so whatever the edited node carries is what
+  // the page holds. The desktop modal put blockTitle on a retitled
+  // paragraph pin (paragraph declares no blockTitle), and the page came
+  // back read-only as "made in a newer version" on the writer's own build.
+  // The write is checked against the schema AFTER the splice; a page this
+  // build could not hold is never written, the row neither (the page still
+  // holds the node), and the caller says the edit did not save.
+  it("never writes a page this build could not hold after the splice", async () => {
+    const page = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "above" }] }, node] };
+    const deps = { ...stored(page), canHoldPage: appCanHold };
+    const retitled = { ...edited, attrs: { ...edited.attrs, blockTitle: "birds" } };
+    const landed = await writePinEdit({ pin: { id: "p1", source_page_id: "q" }, liveNode: null,
+      nodeFor: () => retitled, rowContent: "x", rowTitle: "birds", deps });
+    expect(landed).toBeNull();
+    expect(deps.savePage).not.toHaveBeenCalled();
+    expect(deps.updateRow).not.toHaveBeenCalled();
+  });
+
+  it("still writes an edit the schema holds", async () => {
+    const page = { type: "doc", content: [node] };
+    const deps = { ...stored(page), canHoldPage: appCanHold };
+    const landed = await writePinEdit({ pin: { id: "p1", source_page_id: "q" }, liveNode: null,
+      nodeFor: () => edited, rowContent: "x", rowTitle: null, deps });
+    expect(landed).toBe("source");
+    expect(appCanHold(JSON.parse(deps.savePage.mock.calls[0][1]))).toBe(true);
+  });
+
+  it("reports an edit that left the page unchanged as not written", async () => {
+    // A pin edited down to a divider has nothing to carry its id, and
+    // withPinRun leaves the page alone (pin-run.js). Saving it back
+    // unchanged and answering "source" would tell the writer an edit
+    // landed that is nowhere.
+    const deps = stored({ type: "doc", content: [node] });
+    const landed = await writePinEdit({ pin: { id: "p1", source_page_id: "q" }, liveNode: null,
+      nodeFor: () => ({ type: "horizontalRule" }), rowContent: "x", rowTitle: null, deps });
+    expect(landed).toBeNull();
+    expect(deps.savePage).not.toHaveBeenCalled();
+    expect(deps.updateRow).not.toHaveBeenCalled();
   });
 });

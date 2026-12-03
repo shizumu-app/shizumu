@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { blockSheetRows, BLOCK_ACTION_LABELS } from "../block-sheet-model.js";
+import { blockSheetRows, BLOCK_ACTION_LABELS, closedPageKeeps } from "../block-sheet-model.js";
 
 // Deliberately NOT a re-test of blockActionsFor. Its own suite
 // (src/lib/editor/__tests__/block-actions.test.js) already pins every gate
@@ -168,5 +168,24 @@ describe("a kept block's way back", () => {
   it("a block with no live pin has no such row", () => {
     const rows = blockSheetRows({ activeBlock: { isBoard: false, isEmpty: false }, canPin: true });
     expect(rows.map((r) => r.id)).not.toContain("unpin");
+  });
+});
+
+describe("closedPageKeeps — which rows a page that refuses writing still offers", () => {
+  const all = ["unpin", "pin", "copy", "title", "insert-below", "convert", "move-up", "move-down", "delete"];
+  it("an open page keeps every row", () => {
+    expect(all.filter((id) => closedPageKeeps(id, {}))).toEqual(all);
+  });
+  it("a read-only page keeps copy, pin and unpin: a past page's block is still pinnable", () => {
+    expect(all.filter((id) => closedPageKeeps(id, { readonly: true }))).toEqual(["unpin", "pin", "copy"]);
+  });
+  it("a page made by a newer version keeps copy alone, read-only or not", () => {
+    // pin and unpin stamp the page, and no save of this page lands.
+    expect(all.filter((id) => closedPageKeeps(id, { guarded: true }))).toEqual(["copy"]);
+    expect(all.filter((id) => closedPageKeeps(id, { guarded: true, readonly: true }))).toEqual(["copy"]);
+  });
+  it("an id it has never heard of is withheld from a closed page", () => {
+    expect(closedPageKeeps("hologram", { readonly: true })).toBe(false);
+    expect(closedPageKeeps("hologram", { guarded: true })).toBe(false);
   });
 });

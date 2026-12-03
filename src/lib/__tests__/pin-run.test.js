@@ -8,7 +8,8 @@ import { UnifiedListExtensions } from "../extensions/unified-list.js";
 import { PinId } from "../extensions/pin-id.js";
 import { QABlock } from "../extensions/qa-block.js";
 import { QAPair } from "../extensions/qa-pair.js";
-import { findPinRun, withPinRun, pinContentNodes, replacePinRunInEditor } from "../pin-run.js";
+import { findPinRun, withPinRun, pinContentNodes, replacePinRunInEditor, stampPinRun } from "../pin-run.js";
+import { appCanHold } from "../app-schema.js";
 
 const para = (text, pinId) => ({
   type: "paragraph",
@@ -165,5 +166,37 @@ describe("replacePinRunInEditor", () => {
     make(notes());
     expect(replacePinRunInEditor(editor, "OTHER", [para("x")])).toBe(false);
     expect(texts(editor.getJSON())).toEqual(texts(notes()));
+  });
+});
+
+// Review of the 1.0 format guard (2026-11-30): a pin edited on the pin
+// screen or in the desktop modal can hold a divider, and stampPinRun put
+// pinId on it. The source write splices raw JSON into the stored page, so
+// the page then held horizontalRule.pinId, an attr this build does not
+// declare, and its own guard opened that page read-only as "made in a newer
+// version". The id rides only on the types that declare it (pin-id.js).
+describe("stampPinRun stamps only what can carry a pin", () => {
+  it("leaves a divider, a day marker and a date separator unstamped, and the page stays ours", () => {
+    const hr = { type: "horizontalRule" };
+    const marker = { type: "dayMarker", attrs: { date: "2026-11-30", whatMatters: "" } };
+    const sep = { type: "dateSeparator", attrs: { date: "2026-11-30", pageId: null } };
+    const run = stampPinRun([para("before"), hr, marker, sep, para("after")], "P");
+    expect(run.map((n) => n.attrs?.pinId ?? null)).toEqual(["P", null, null, null, "P"]);
+    // Each block keeps its own attrs, and none gains one.
+    expect(run[1]).toEqual(hr);
+    expect(run[2]).toEqual(marker);
+    const page = withPinRun(notes(), "P", [para("before"), hr, para("after")]);
+    expect(appCanHold(page)).toBe(true);
+  });
+});
+
+describe("withPinRun with nothing that can carry the pin", () => {
+  it("leaves the page as it was rather than orphan the pin", () => {
+    // A pin edited down to a divider has no block left to hold its id: put
+    // in, the page would hold no node of the pin and its next save would
+    // orphan it. Unchanged, the same tree comes back, which the writers
+    // read as "the edit did not go in".
+    const before = notes();
+    expect(withPinRun(before, "P", [{ type: "horizontalRule" }])).toBe(before);
   });
 });

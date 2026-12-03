@@ -2630,6 +2630,26 @@ describe("ShellApp — the block sheet", () => {
     expect(rowsOf(target, "block-actions")).toEqual(["pin", "copy"]);
   });
 
+  it("offers a page made by a newer version copy alone", async () => {
+    // Found on the A16 (2026-11-30, 1.0.0): the guarded page's sheet still
+    // offered turn into, move up/down and delete. Delete took the line off
+    // the screen and nothing was written (EditorCore refuses every save of a
+    // page this build cannot hold), so the line came back on reopen; pin did
+    // nothing and said nothing, because its stamp is a write to the page.
+    // A row that cannot land is not offered: copy is the one that reads.
+    api.getOrCreateToday.mockResolvedValue(textPage([
+      { type: "hologram", content: [{ type: "text", text: "a block from a newer build" }] },
+      { type: "paragraph", content: [{ type: "text", text: "after it" }] },
+    ]));
+    const { target } = render(ShellApp, { editing: true, keyboardOpen: true });
+    await settleWithEditor();
+    caretIn(editorOf(target), "paragraph");
+
+    tapAndSettle(target, "block-handle");
+
+    expect(rowsOf(target, "block-actions")).toEqual(["copy"]);
+  });
+
   it("keeps a closed page's block from its own row, stamp and all", async () => {
     // The other half of the row above: offering `pin` on a closed page is
     // only right if the write actually lands there. The row runs on an
@@ -6744,6 +6764,54 @@ describe("ShellApp — the pins screen", () => {
     // The pin's own screen, pushed over the list — the row's title does
     // the same, as it always has.
     expect(depth(target)).toBe(before + 1);
+  });
+
+  // THE FORMAT GUARD ON THE PHONE (1.0.0). A pin a newer build made holds a
+  // node this build cannot name; `put on page` parsed it here anyway, so the
+  // page got a copy with that node dropped (or half the pin), and the next
+  // save wrote the loss. The desktop panel passes the app schema since
+  // 2f7fb6fe; the phone did not. The first test is the control: the same
+  // press on a pin this build CAN hold lands, so the second one's
+  // nothing-landed is the guard and not a press that never fired.
+  const boardPin = (id, node) => ({
+    id,
+    lineage_id: "L1",
+    object_type: "board",
+    title: id,
+    content: JSON.stringify({ type: "doc", content: [node] }),
+  });
+  const readable = { type: "paragraph", content: [{ type: "text", text: "a line this build can read" }] };
+  const newer = { type: "hologram", content: [{ type: "text", text: "a block from a newer build" }] };
+
+  it("puts a pin this build can hold on the page", async () => {
+    api.getOrCreateToday.mockResolvedValue(withLines(pageRow({ lineage_id: "L1" })));
+    api.getPins.mockResolvedValue([boardPin("held", readable)]);
+    const { target } = render(ShellApp, {});
+    await settleWithEditor();
+    await pushPins(target);
+
+    pressRowAction(target, "held", "put on page");
+    await settle();
+
+    expect(editorOf(target).getText()).toContain("a line this build can read");
+    expect(target.querySelector(".shell-toast")?.textContent ?? "").toContain("the pin is on the page");
+  });
+
+  it("does not put a pin made by a newer version on the page", async () => {
+    api.getOrCreateToday.mockResolvedValue(withLines(pageRow({ lineage_id: "L1" })));
+    api.getPins.mockResolvedValue([boardPin("newer", newer)]);
+    const { target } = render(ShellApp, {});
+    await settleWithEditor();
+    const before = JSON.stringify(editorOf(target).getJSON());
+    await pushPins(target);
+
+    pressRowAction(target, "newer", "put on page");
+    await settle();
+
+    // Nothing, never a lossy or half copy: the page is as it was.
+    expect(JSON.stringify(editorOf(target).getJSON())).toBe(before);
+    expect(editorOf(target).getText()).not.toContain("a block from a newer build");
+    expect(target.querySelector(".shell-toast")?.textContent ?? "").not.toContain("the pin is on the page");
   });
 
   it("shows the trail exactly as many rows as the toast just counted", async () => {

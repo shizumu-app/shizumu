@@ -199,6 +199,13 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.0.0" date="2026-12-02">
+      <description>
+        <p>1.0 is the version the stores carry. It is 0.8.4, the build you may already have, with one addition for what comes next. Nothing else in the app changes.</p>
+        <p>A page from a newer version stays whole. The next release adds new kinds of blocks. When one device updates first, the other one now opens those pages read only instead of saving over what it cannot read. On the laptop the page says it was made in a newer version. Update that device and the page takes your writing again.</p>
+        <p>Pins and charts, the same way. A pin made in a newer version is not put on a page, not carried onto a trail's new page and not edited, so it never lands half. A chart of a kind this version does not know says so and does not open in the chart builder.</p>
+      </description>
+    </release>
     <release version="0.8.4" date="2026-11-27">
       <description>
         <p>A page you close stays closed, on every device. Closing a page used to stay on the device you closed it on. The other one kept it open and offered it as an earlier page to edit. Now the closed page reaches the other device too, and says it is done there as well.</p>
