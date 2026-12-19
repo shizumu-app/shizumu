@@ -31,7 +31,10 @@
     syncSetAccountEmail,
     syncAccountEmailStatus,
     syncRedeemLicense,
+    syncDeleteAccount,
   } from "../lib/api.js";
+  import { deleteAccountShows, deleteAccountWords } from "../lib/delete-account.js";
+  import { purchasePromptsAllowedHere, deviceLimitMessage, hostedRelayDescription } from "../lib/store-purchase.js";
   import Row from "../lib/ui/Row.svelte";
   import Button from "../lib/ui/Button.svelte";
   import Chip from "../lib/ui/Chip.svelte";
@@ -100,6 +103,8 @@
   // Set when pairing a new device hits the free-tier device limit, so the
   // pairing error can offer an upgrade (move #1 — the device-N paywall moment).
   let deviceLimitHit = $state(false);
+  // App Store rule 3.1.1: no way to buy or redeem on iPhone or iPad (store-purchase.js).
+  const canOfferPurchase = purchasePromptsAllowedHere();
 
   // "generate" or "existing" phrase mode within the phrase step.
   let phraseMode = $state(/** @type {"generate" | "existing"} */ ("generate"));
@@ -530,7 +535,17 @@
   // prompt()-then-confirm() sequence.
   let confirmOpen = $state(false);
   let confirmKind = $state(
-    /** @type {"reset" | "revoke" | "switch-relay-input" | "switch-relay-confirm" | null} */ (null),
+    /** @type {"reset" | "revoke" | "switch-relay-input" | "switch-relay-confirm" | "delete-account" | null} */ (null),
+  );
+  // Delete account (App Store 5.1.1(v), and the 3 Dec buyer cycle's
+  // finding 3: the desktop had no way to close an account, so a desktop
+  // buyer had no way to stop a plan from the app). The words are the
+  // phone's, from src/lib/delete-account.js. `deleteFailed` and
+  // `deleteByHand` reopen the same dialog to say what happened.
+  let deleteFailed = $state(false);
+  let deleteByHand = $state(0);
+  const deleteWords = $derived(
+    deleteAccountWords({ failed: deleteFailed, byHand: deleteByHand, here: "this computer" }),
   );
   let confirmRevokeTarget = $state(/** @type {{ id: string, label: string } | null} */ (null));
   let switchRelayUrl = $state("");
@@ -546,6 +561,37 @@
   function handleReset() {
     confirmKind = "reset";
     confirmOpen = true;
+  }
+
+  function handleDeleteAccount() {
+    deleteFailed = false;
+    deleteByHand = 0;
+    confirmKind = "delete-account";
+    confirmOpen = true;
+  }
+
+  async function doDeleteAccount() {
+    closeConfirm();
+    errorMsg = "";
+    working = true;
+    let failed = false;
+    let byHand = 0;
+    try {
+      const deleted = await syncDeleteAccount();
+      byHand = deleted?.by_hand ?? 0;
+    } catch (e) {
+      console.error("sync: could not delete the account", e);
+      failed = true;
+    } finally {
+      working = false;
+    }
+    await refresh();
+    if (failed || byHand > 0) {
+      deleteFailed = failed;
+      deleteByHand = byHand;
+      confirmKind = "delete-account";
+      confirmOpen = true;
+    }
   }
 
   async function doReset() {
@@ -843,7 +889,7 @@
     } catch (e) {
       const msg = String(e);
       if (msg.includes("device_limit_reached")) {
-        errorMsg = "this account already has a main device and a second one. upgrade to write on every device.";
+        errorMsg = deviceLimitMessage(canOfferPurchase);
         deviceLimitHit = true;
       } else if (msg.includes("no wrapped bundle deposited") || msg.includes("pair_token_state_invalid")) {
         errorMsg = "the other device did not finish. start over with a fresh code.";
@@ -1063,6 +1109,7 @@
             {/if}
           </div>
 
+          {#if canOfferPurchase}
           <div class="redeem-group">
             <div class="group-label label">redeem</div>
             <div class="redeem-form">
@@ -1087,6 +1134,7 @@
               <div class="redeem-error">{redeemError}</div>
             {/if}
           </div>
+          {/if}
 
           {#if status.last_error}
             <div class="error-callout">
@@ -1153,7 +1201,7 @@
             onclick={() => { relayChoice = "hosted"; relayUrl = HOSTED_RELAY_URL; errorMsg = ""; }}
           >
             <span class="relay-opt-name">hosted</span>
-            <span class="relay-opt-desc">we run the relay for you. free for your main device and a second one, end-to-end encrypted. upgrade later for every device.</span>
+            <span class="relay-opt-desc">{hostedRelayDescription(canOfferPurchase)}</span>
           </button>
           <button
             type="button"
@@ -1323,7 +1371,7 @@
           <div class="error-callout">
             <div class="error-callout-label">{deviceLimitHit ? "device limit" : "pairing error"}</div>
             <div class="error-callout-text">{errorMsg}</div>
-            {#if deviceLimitHit}
+            {#if deviceLimitHit && canOfferPurchase}
               <Button variant="accent" onClick={openPricing}>upgrade to every device</Button>
             {/if}
           </div>
@@ -1607,7 +1655,7 @@
               tier
               {#snippet trailing()}
                 <Chip variant="neutral">{q.tier}</Chip>
-                {#if q.tier === "free"}
+                {#if q.tier === "free" && canOfferPurchase}
                   <Button variant="ghost" onClick={openPricing}>get more space</Button>
                 {/if}
               {/snippet}
@@ -1697,6 +1745,14 @@
                   <Button variant="ghost" onClick={handleSwitchRelay} disabled={working}>switch</Button>
                 {/snippet}
               </Row>
+              {#if deleteAccountShows(status, HOSTED_RELAY_URL)}
+                <Row>
+                  delete account
+                  {#snippet trailing()}
+                    <Button variant="ghost" onClick={handleDeleteAccount} disabled={working}>delete</Button>
+                  {/snippet}
+                </Row>
+              {/if}
             </div>
           </details>
         {:else}
@@ -1721,12 +1777,16 @@
   onClose={closeConfirm}
   title={confirmKind === "reset"
     ? "disconnect from relay"
+    : confirmKind === "delete-account"
+      ? "delete account"
     : confirmKind === "revoke"
       ? `revoke "${confirmRevokeTarget?.label}"`
       : "switch relay"}
 >
   {#if confirmKind === "reset"}
     <p class="confirm-body">local writing is preserved. you can re-enroll later.</p>
+  {:else if confirmKind === "delete-account"}
+    <p class="confirm-body">{deleteWords.note}</p>
   {:else if confirmKind === "revoke"}
     <p class="confirm-body">it will stop syncing.</p>
   {:else if confirmKind === "switch-relay-input"}
@@ -1762,6 +1822,13 @@
       <span class="danger-slot">
         <Button variant="ghost" onClick={doReset} disabled={working}>disconnect</Button>
       </span>
+    {:else if confirmKind === "delete-account"}
+      <Button variant="ghost" onClick={closeConfirm}>{deleteWords.stay}</Button>
+      {#if deleteWords.confirm}
+        <span class="danger-slot">
+          <Button variant="ghost" onClick={doDeleteAccount} disabled={working}>{deleteWords.confirm}</Button>
+        </span>
+      {/if}
     {:else if confirmKind === "revoke"}
       <Button variant="ghost" onClick={closeConfirm}>cancel</Button>
       <span class="danger-slot">

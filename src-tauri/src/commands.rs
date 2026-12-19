@@ -6471,9 +6471,9 @@ pub async fn sync_relay_health(relay_url: String) -> Result<serde_json::Value, S
 pub async fn sync_delete_account(
     db: State<'_, Db>,
     worker_slot: State<'_, SyncWorkerSlot>,
-) -> Result<(), String> {
+) -> Result<crate::sync::wire::account::AccountDeleted, String> {
     let db_inner = db.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let deleted = tauri::async_runtime::spawn_blocking(move || {
         let (relay_url, user_id, device_keys) = {
             let conn = db_inner.lock().map_err(|e| e.to_string())?;
             let cfg = crate::sync::config::load(&conn).map_err(|e| e.to_string())?;
@@ -6483,7 +6483,7 @@ pub async fn sync_delete_account(
             let uid = cfg.user_id.ok_or_else(|| "not enrolled".to_string())?;
             (url, uid, dk)
         };
-        crate::sync::wire::account::delete_account(&relay_url, &device_keys, &user_id)
+        let deleted = crate::sync::wire::account::delete_account(&relay_url, &device_keys, &user_id)
             .map_err(|e| match &e {
                 crate::sync::wire::WireError::Wire { body, .. }
                     if body.code == "endpoint_disabled" =>
@@ -6492,13 +6492,14 @@ pub async fn sync_delete_account(
                 }
                 _ => format!("delete failed: {e}"),
             })?;
-        sync_reset_inner(&db_inner)
+        sync_reset_inner(&db_inner)?;
+        Ok::<_, String>(deleted)
     })
     .await
     .map_err(|e| format!("blocking task panicked: {e}"))??;
     let mut slot = worker_slot.lock().map_err(|e| e.to_string())?;
     *slot = None;
-    Ok(())
+    Ok(deleted)
 }
 
 /// Disconnect from the relay, keep local writing intact. Clears all

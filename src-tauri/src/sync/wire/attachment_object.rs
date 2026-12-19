@@ -257,10 +257,32 @@ fn read_bounded(
 /// statuses skip the body (429/503) or on how a body that is read gets
 /// interpreted.
 fn bounded_wire_error(resp: reqwest::blocking::Response) -> WireError {
-    if let Some(throttled) = crate::sync::wire::throttled_status(&resp) {
-        return throttled;
-    }
     let status = resp.status().as_u16();
+    if let Some(throttled) = crate::sync::wire::throttled_status(&resp) {
+        // A 429 here can be the relay refusing the object for lack of
+        // room (`quota_exceeded`), which is not "come back later": read
+        // its body, under the same bound as every error body, and keep
+        // the code when it says so. Every other 429 and 503 stays a
+        // throttle.
+        if status != 429 {
+            return throttled;
+        }
+        return match read_bounded(
+            resp,
+            MAX_CONTROL_RESPONSE_BYTES,
+            CONTROL_REQUEST_DEADLINE,
+            "error response",
+        ) {
+            Ok(raw) => match crate::sync::wire::wire_error_from_body(
+                status,
+                String::from_utf8_lossy(&raw).into_owned(),
+            ) {
+                room @ WireError::Wire { .. } if refused_for_room(&room) => room,
+                _ => throttled,
+            },
+            Err(_) => throttled,
+        };
+    }
     match read_bounded(
         resp,
         MAX_CONTROL_RESPONSE_BYTES,
@@ -290,6 +312,15 @@ fn bounded_wire_error(resp: reqwest::blocking::Response) -> WireError {
 /// this the tiny JSON that follows the upload inherits it, and
 /// `resp.text()` on a relay that stops sending mid-response never
 /// returns.
+/// Did the relay refuse this object because the account has no room left
+/// for it? 429 `quota_exceeded` (the relay's attachment cap) or 413
+/// `storage_cap_exceeded`. The same codes `SyncStatusPill.svelte` reads as
+/// "full".
+pub fn refused_for_room(err: &WireError) -> bool {
+    matches!(err, WireError::Wire { status: 429, body } if body.code == "quota_exceeded")
+        || matches!(err, WireError::Wire { status: 413, body } if body.code == "storage_cap_exceeded")
+}
+
 fn interpret_json_response<R: serde::de::DeserializeOwned>(
     resp: reqwest::blocking::Response,
 ) -> Result<R, WireError> {
@@ -501,10 +532,11 @@ mod tests {
         }
     }
 
-    /// 429 quota_exceeded (not 413) maps to Throttled — same as every
-    /// other 429 in this codebase, via `extract_wire_error`.
+    /// 429 quota_exceeded is the relay saying there is no room, not "come
+    /// back later": it keeps its code, so the app can say the relay is
+    /// full instead of retrying in silence (3 Dec buyer cycle, finding 2).
     #[test]
-    fn put_attachment_surfaces_quota_exceeded_as_throttled() {
+    fn put_attachment_keeps_quota_exceeded_as_a_refusal_for_room() {
         let server = MockServer::start();
         let keys = crate::sync::keys::generate_device_keys();
         let hash = "d".repeat(64);
@@ -515,7 +547,24 @@ mod tests {
             }));
         });
         let err = put_attachment(&server.base_url(), &keys, "u", &hash, vec![1, 2, 3]).unwrap_err();
+        assert!(refused_for_room(&err), "got {err:?}");
+        assert!(err.to_string().contains("quota_exceeded"), "got {err}");
+    }
+
+    /// Any other 429 (a rate limit, a body that is not ours) is still a
+    /// plain throttle and never reads as "full".
+    #[test]
+    fn put_attachment_other_429_stays_throttled_and_not_full() {
+        let server = MockServer::start();
+        let keys = crate::sync::keys::generate_device_keys();
+        let hash = "f".repeat(64);
+        server.mock(|when, then| {
+            when.method(PUT).path(format!("/v1/users/u/attachments/{hash}"));
+            then.status(429).body("slow down");
+        });
+        let err = put_attachment(&server.base_url(), &keys, "u", &hash, vec![1, 2, 3]).unwrap_err();
         assert!(matches!(err, WireError::Throttled { .. }), "got {err:?}");
+        assert!(!refused_for_room(&err));
     }
 
     /// Regression pin: a 429 must still map to `Throttled` with the
@@ -532,7 +581,7 @@ mod tests {
         server.mock(|when, then| {
             when.method(PUT).path(format!("/v1/users/u/attachments/{hash}"));
             then.status(429).header("retry-after", "5").json_body(serde_json::json!({
-                "error": { "code": "quota_exceeded", "message": "cap reached" }
+                "error": { "code": "rate_limited", "message": "slow down" }
             }));
         });
         let err = put_attachment(&server.base_url(), &keys, "u", &hash, vec![1, 2, 3]).unwrap_err();

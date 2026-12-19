@@ -1796,6 +1796,8 @@ export async function syncReset() {
 /// Delete this account on the relay (every device, op, attachment and the
 /// email), then clear this device's sync state. Local writing stays. Rejects
 /// with "endpoint_disabled" on a self-hosted relay. App Store rule 5.1.1(v).
+/// Resolves to `{ by_hand }`: paid subscriptions the relay could not cancel
+/// at the payment provider (0 on a relay without billing).
 export async function syncDeleteAccount() {
   return call("sync_delete_account");
 }

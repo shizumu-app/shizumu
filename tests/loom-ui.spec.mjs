@@ -12,7 +12,7 @@
 //   - a console error, or an error the page threw
 //   - a request that failed, was answered 400 or worse, or went to another host
 //   - the page scrolling sideways
-//   - more than one primary action in main (a screen has one, or none when it is a list)
+//   - more than one primary action in main (a screen has one, or none when nothing waits on the owner)
 //   - a disabled control with no visible text beside it saying why
 //   - a scene id as the text of a link or a button (ids go in tooltips)
 //   - a link with no address, something that acts as a button and takes no
@@ -62,25 +62,28 @@ import { join } from "node:path";
  *  instance has nothing of that kind (said as a skip, and a failure on the
  *  fixture, which holds one of everything). */
 const ROUTES = [
-  { name: "Release: the open release's checklist", address: "#release", screen: "desk", hash: (i) => (i.open ? "#release" : null), lacks: "no release is open" },
-  { name: "Release: the plan review", address: "#release?v=<open>&plan", screen: "plan", hash: (i) => (i.open ? `#release?v=${i.open}&plan` : null), lacks: "no release is open" },
-  { name: "Release: the hand checks", address: "#release?v=<open>&hand", screen: "hand", hash: (i) => (i.open ? `#release?v=${i.open}&hand` : null), lacks: "no release is open" },
-  { name: "Release: the ship review", address: "#release?v=<open>&ship", screen: "ship", hash: (i) => (i.open ? `#release?v=${i.open}&ship` : null), lacks: "no release is open" },
+  // The five jobs (loom T7: the console holds only the owner's decisions and the evidence for them).
+  { name: "Next: what waits on you", address: "#next", screen: "next", hash: () => "#next" },
+  { name: "Approve: what waits", address: "#approve", screen: "approve", hash: () => "#approve" },
+  { name: "Approve: one story, only what changed", address: "#approve?story=<file>", screen: "approve", hash: (i) => (i.file ? `#approve?story=${encodeURIComponent(i.file)}` : null), lacks: "there is no written story" },
+  { name: "Judge: the reds that wait", address: "#judge", screen: "judge", hash: () => "#judge" },
+  { name: "Judge: one run's reds", address: "#judge?run=<id>", screen: "judge", hash: (i) => (i.run ? `#judge?run=${i.run}` : null), lacks: "nothing has run" },
+  { name: "Excuse: every excuse on the open release", address: "#excuse", screen: "excuse", hash: (i) => (i.open ? "#excuse" : null), lacks: "no release is open" },
+  { name: "Release: the go or no-go", address: "#release", screen: "ship", hash: (i) => (i.open ? "#release" : null), lacks: "no release is open" },
   { name: "Release: every release", address: "#release?all", screen: "releases", hash: () => "#release?all" },
   { name: "Release: one that shipped", address: "#release?v=<shipped>", screen: "releases", hash: (i) => (i.shipped ? `#release?v=${i.shipped}` : null), lacks: "no release has shipped" },
-  { name: "Promises: the list", address: "#promises", screen: "promises", hash: () => "#promises" },
-  { name: "Promises: one promise", address: "#promises?promise=<id>", screen: "promise", hash: (i) => (i.promise ? `#promises?promise=${i.promise}` : null), lacks: "there is no promise" },
-  { name: "Stories: the list", address: "#stories", screen: "stories", hash: () => "#stories" },
-  { name: "Stories: one written story", address: "#stories?story=<id>", screen: "story", hash: (i) => (i.story ? `#stories?story=${i.story}` : null), lacks: "there is no written story" },
-  { name: "Stories: a story's draft", address: "#stories?story=<id>&draft", screen: "draft", hash: (i) => (i.story ? `#stories?story=${i.story}&draft` : null), lacks: "there is no written story" },
-  { name: "Stories: a new story", address: "#stories?story=new", screen: "draft", hash: () => "#stories?story=new" },
-  { name: "Stories: the steps", address: "#stories?steps", screen: "steps", hash: () => "#stories?steps" },
-  { name: "Stories: a scripted journey, read only", address: "#stories?journey=<id>", screen: "story", hash: (i) => (i.journey ? `#stories?journey=${i.journey}` : null), lacks: "there is no scripted journey" },
-  { name: "Stories: a scripted journey by its old address", address: "#journeys?journey=<id>", screen: "story", hash: (i) => (i.journey ? `#journeys?journey=${i.journey}` : null), lacks: "there is no scripted journey" },
-  { name: "Runs: the list", address: "#runs", screen: "runs", hash: () => "#runs" },
-  { name: "Runs: one run", address: "#runs?run=<id>", screen: "run", hash: (i) => (i.run ? `#runs?run=${i.run}` : null), lacks: "nothing has run" },
-  { name: "Runs: the reds to judge", address: "#judge", screen: "judge", hash: () => "#judge" },
-  { name: "A file link", address: "#stories?file=<a story's file>", screen: "viewer", hash: (i) => (i.file ? `#stories?file=${encodeURIComponent(i.file)}` : null), lacks: "there is no story file to open" },
+  // The evidence pages, reached from the jobs.
+  { name: "Evidence: one promise", address: "#promises?promise=<id>", screen: "promise", hash: (i) => (i.promise ? `#promises?promise=${i.promise}` : null), lacks: "there is no promise" },
+  { name: "Evidence: one written story", address: "#stories?story=<id>", screen: "story", hash: (i) => (i.story ? `#stories?story=${i.story}` : null), lacks: "there is no written story" },
+  { name: "Evidence: a scripted journey, read only", address: "#stories?journey=<id>", screen: "story", hash: (i) => (i.journey ? `#stories?journey=${i.journey}` : null), lacks: "there is no scripted journey" },
+  { name: "Evidence: one run", address: "#runs?run=<id>", screen: "run", hash: (i) => (i.run ? `#runs?run=${i.run}` : null), lacks: "nothing has run" },
+  { name: "Evidence: a file link", address: "#stories?story=<id>&file=<a story's file>", screen: "viewer", hash: (i) => (i.file ? `#stories?story=${i.story}&file=${encodeURIComponent(i.file)}` : null), lacks: "there is no story file to open" },
+  // Old addresses open the job nearest to them.
+  { name: "An old address: the release checklist opens Next", address: "#release?v=<open>&plan", screen: "next", hash: (i) => (i.open ? `#release?v=${i.open}&plan` : "#desk"), lacks: "no release is open" },
+  { name: "An old address: the hand checks open Excuse", address: "#release?v=<open>&hand", screen: "excuse", hash: (i) => (i.open ? `#release?v=${i.open}&hand` : null), lacks: "no release is open" },
+  { name: "An old address: the list of stories opens Next", address: "#stories", screen: "next", hash: () => "#stories" },
+  { name: "An old address: a draft opens Approve", address: "#stories?story=<id>&draft", screen: "approve", hash: (i) => (i.story ? `#stories?story=${i.story}&draft` : null), lacks: "there is no written story" },
+  { name: "An old address: the reds open Judge", address: "#runs?judge", screen: "judge", hash: () => "#runs?judge" },
 ];
 
 /** The ids the routes need, asked of the UI's own API. */
@@ -124,7 +127,8 @@ const test = base.extend({
     const instance = fixtureInstance({ parent });
     let ui = null;
     try {
-      ui = await startUi({ instance, port: 0 });
+      // Its own config dir: the pass never reads or makes the owner's console key.
+      ui = await startUi({ instance, port: 0, configDir: join(parent, `loom-config-${process.pid}`) });
       await use({ url: ui.url, ids: await discover(ui.url), fixture: true });
     } finally {
       await ui?.close();
@@ -351,7 +355,7 @@ test.describe("every route", () => {
       if (hash === null && ui.fixture) throw new Error(`the fixture instance should let this route open, and ${route.lacks}`);
       test.skip(hash === null, `${route.lacks} on this instance`);
       // With no release open, #release is the list of releases (and Start).
-      const screen = route.screen === "desk" && !ui.ids.open ? "releases" : route.screen;
+      const screen = route.screen === "ship" && !ui.ids.open ? "releases" : route.screen;
 
       const seen = await watch(page, ui.url);
       // First with its rows held back, as on a slow server; then let them come.
@@ -376,8 +380,8 @@ test.describe("every route", () => {
     await page.goto(`${ui.url}/#nowhere`);
     await settled(page, seen);
     await expect(page.locator("main h1")).toHaveText("No such place");
-    // The four places are offered, each a link the keyboard reaches.
-    await expect(page.locator("main a[href]")).toHaveCount(4);
+    // The five jobs are offered, each a link the keyboard reaches.
+    await expect(page.locator("main a[href]")).toHaveCount(5);
     expect([...seen.problems(), ...(await page.evaluate(pageProblems, { screen: null }))], `#nowhere in ${info.project.name}`).toEqual([]);
   });
 
@@ -412,14 +416,14 @@ test.describe("every route", () => {
 
   test("the server not answering is said once, turns the screen's controls off, and passes by itself", async ({ page, ui }, info) => {
     const seen = await watch(page, ui.url);
-    await page.goto(`${ui.url}/#promises`);
+    await page.goto(`${ui.url}/#next`);
     await settled(page, seen);
     await expect(page.locator("#gone")).toBeHidden();
     // The server stops answering, and the owner goes to another place.
     const dead = (route) => route.abort("connectionrefused");
     const rows = (url) => url.pathname.startsWith("/api/") && !/\/api\/events/.test(url.pathname);
     await page.route(rows, dead);
-    await page.locator('#rail a[data-screen="runs"]').click();
+    await page.locator('#rail a[data-screen="judge"]').click();
     await expect(page.locator("#gone")).toBeVisible();
     await expect(page.locator("#gone")).toHaveText(/not answering/);
     await expect(page.locator("main")).toHaveAttribute("aria-describedby", "gone");
@@ -430,10 +434,10 @@ test.describe("every route", () => {
     expect(while_, `with the server gone, in ${info.project.name}`).toEqual([]);
     // It answers again, and the next thing the owner does clears the bar.
     await page.unroute(rows, dead);
-    await page.locator('#rail a[data-screen="stories"]').click();
+    await page.locator('#rail a[data-screen="approve"]').click();
     await expect(page.locator("#gone")).toBeHidden();
     await expect(page.locator("main")).not.toHaveAttribute("aria-describedby", "gone");
-    await expect(page.locator("main")).toHaveAttribute("data-screen", "stories");
+    await expect(page.locator("main")).toHaveAttribute("data-screen", "approve");
   });
 });
 

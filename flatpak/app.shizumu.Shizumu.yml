@@ -164,8 +164,8 @@ modules:
       # under flathub at the next release.
       - type: git
         url: https://github.com/shizumu-app/shizumu.git
-        tag: v0.8.4
-        commit: 0f1f7508997e8c8f43319d8f40e3a563ea01c22f
+        tag: v1.0.0
+        commit: 0244d47933f56773695506ba159b5611a1024550
         # No x-checker-data: the tag pipeline's flathub-pr job opens the
         # update PR itself (scripts/flathub-pr.sh), and flathub's checker
         # would open a second one for the same tag.

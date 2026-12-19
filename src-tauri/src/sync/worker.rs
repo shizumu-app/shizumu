@@ -192,6 +192,12 @@ static KEX_BACKFILL_DONE: std::sync::atomic::AtomicBool =
 static RECOVERY_KEY_PUBLISHED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+
+/// What sync says while a file waits for room on the relay. Worded like a
+/// relay error on purpose: SyncStatusPill shows "full" for `quota_exceeded`.
+pub const ROOM_REFUSED: &str =
+    "relay returned 429 quota_exceeded: an attachment is waiting for room on the relay";
+
 pub fn tick(
     db: &Db,
     user_keys: &UserKeys,
@@ -379,6 +385,28 @@ pub fn tick(
         Err(e) => log::warn!("sync tick: pending_object_upload check failed: {e}"),
     }
 
+    // A file the relay refused for lack of room (3 Dec buyer cycle,
+    // finding 2). The refusal itself is only a backed-off retry above,
+    // so without this the writer saw "synced" while the file sat on this
+    // device alone. While any synced file still waits for room, sync is
+    // in its "full" error (SyncStatusPill reads quota_exceeded as full),
+    // and a later quiet tick may not mark it ok; the upload that records
+    // the file clears the row, and with it this.
+    let waiting_for_room = match crate::attachments::backfill::waiting_for_room(db) {
+        Ok(n) => n,
+        Err(e) => {
+            log::warn!("sync tick: waiting_for_room check failed: {e}");
+            0
+        }
+    };
+    // Once, not every tick: each mark also writes a history row, and the
+    // history keeps only 50.
+    if waiting_for_room > 0 && cfg.last_error.as_deref() != Some(ROOM_REFUSED) {
+        if let Ok(conn) = db.lock() {
+            let _ = config::mark_sync_error(&conn, ROOM_REFUSED);
+        }
+    }
+
     // Relay deletes an un-sync still owes (relay_deletes_owed, 0.8.4): a
     // plain DB read first, so a tick with none owed does no HTTP. Each is
     // retried with the upload's backoff until the relay takes it.
@@ -473,8 +501,9 @@ pub fn tick(
             if stats.bootstrapped {
                 ops_received += 1;
             }
-            // Only mark ok if BOTH passes succeeded.
-            if wire_failure.is_none() {
+            // Only mark ok if BOTH passes succeeded, and no file is
+            // waiting for room on the relay.
+            if wire_failure.is_none() && waiting_for_room == 0 {
                 if let Ok(conn) = db.lock() {
                     let _ = config::mark_sync_ok(&conn, now_ms);
                 }
@@ -1266,6 +1295,102 @@ mod tests {
         );
         assert_eq!(parsed.blob_hash, hash);
         assert!(parsed.chunks_b64.is_empty(), "the bytes are in the object");
+    }
+
+    fn last_error(db: &Db) -> Option<String> {
+        let conn = db.lock().unwrap();
+        conn.query_row("SELECT last_error FROM sync_state WHERE id = 1", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// The 3 Dec buyer cycle's finding 2: the relay refused an attachment
+    /// for lack of room and the app said nothing; the pill stayed
+    /// "synced" and the writer believed the file was on their other
+    /// devices. Now sync stays in its "full" error (the pill's regex
+    /// matches quota_exceeded) for as long as a file waits for room,
+    /// through later quiet ticks, and clears the tick the file goes up.
+    #[test]
+    fn an_attachment_refused_for_room_keeps_sync_full_until_it_goes_up() {
+        let server = MockServer::start();
+        let (dir, db) = file_backed_db();
+        active_db_config(&db, &server.base_url());
+        mock_empty_pull(&server);
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/users/u/ops");
+            then.status(200)
+                .json_body(json!({ "need_upload": [], "ack": [] }));
+        });
+        let bytes = b"a file bigger than the room left".to_vec();
+        let hash = crate::attachments::store::hash_hex(&bytes);
+        crate::attachments::store::write_blob(dir.path(), &hash, &bytes).unwrap();
+        insert_attachment(&db, &hash, true, true, None);
+
+        let mut refused = server.mock(|when, then| {
+            when.method(PUT).path_contains("/attachments/");
+            then.status(429).json_body(json!({
+                "error": { "code": "quota_exceeded", "message": "attachment cap reached" }
+            }));
+        });
+        let m = generate_seed_phrase();
+        let uk = user_keys_from_phrase(&m);
+        let dk = generate_device_keys();
+        let _ = tick(&db, &uk, &dk, &engine_for(&db));
+        let err = last_error(&db).expect("a refusal for room is an error the writer sees");
+        assert!(err.contains("quota_exceeded"), "the pill reads this as full: {err}");
+
+        // The row is now backed off, so the next tick uploads nothing and
+        // both passes succeed. That must not read as "synced".
+        let _ = tick(&db, &uk, &dk, &engine_for(&db));
+        assert!(
+            last_error(&db).is_some_and(|e| e.contains("quota_exceeded")),
+            "a quiet tick cannot clear it while the file still waits"
+        );
+
+        // Room is made (a bigger plan): the file goes up and sync is green.
+        refused.delete();
+        server.mock(|when, then| {
+            when.method(PUT).path_contains("/attachments/");
+            then.status(200).json_body(json!({ "stored_bytes": bytes.len() }));
+        });
+        db.lock()
+            .unwrap()
+            .execute("UPDATE attachments SET upload_retry_at_ms = 0", [])
+            .unwrap();
+        let _ = tick(&db, &uk, &dk, &engine_for(&db));
+        assert_eq!(last_error(&db), None, "the file went up, so nothing waits for room");
+    }
+
+    /// A refusal that is not about room (the relay down, a plain rate
+    /// limit) does not put sync into "full": it stays a logged retry.
+    #[test]
+    fn an_attachment_refused_for_another_reason_does_not_read_as_full() {
+        let server = MockServer::start();
+        let (dir, db) = file_backed_db();
+        active_db_config(&db, &server.base_url());
+        mock_empty_pull(&server);
+        server.mock(|when, then| {
+            when.method(POST).path("/v1/users/u/ops");
+            then.status(200)
+                .json_body(json!({ "need_upload": [], "ack": [] }));
+        });
+        let bytes = b"a file the relay is too busy for".to_vec();
+        let hash = crate::attachments::store::hash_hex(&bytes);
+        crate::attachments::store::write_blob(dir.path(), &hash, &bytes).unwrap();
+        insert_attachment(&db, &hash, true, true, None);
+        server.mock(|when, then| {
+            when.method(PUT).path_contains("/attachments/");
+            then.status(503).json_body(json!({
+                "error": { "code": "upload_slots_busy", "message": "try again" }
+            }));
+        });
+        let m = generate_seed_phrase();
+        let uk = user_keys_from_phrase(&m);
+        let dk = generate_device_keys();
+        let _ = tick(&db, &uk, &dk, &engine_for(&db));
+        assert!(
+            !last_error(&db).is_some_and(|e| e.contains("quota_exceeded")),
+            "only a refusal for room reads as full"
+        );
     }
 
     /// A failed PUT leaves the attachment exactly as it was: no object

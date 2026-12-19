@@ -66,7 +66,7 @@ pub fn delete_account(
     relay_url: &str,
     device_keys: &DeviceKeys,
     user_id: &str,
-) -> Result<(), WireError> {
+) -> Result<AccountDeleted, WireError> {
     let path = format!("/v1/users/{user_id}");
     let headers = sign_request(device_keys, "DELETE", &path, b"");
     let client = reqwest::blocking::Client::builder()
@@ -82,9 +82,25 @@ pub fn delete_account(
         .send()
         .map_err(|e| WireError::Transport(e.to_string()))?;
     if resp.status().is_success() {
-        return Ok(());
+        // The account is gone whatever the body says; only read what it
+        // reports about plans, and read none as nothing left by hand.
+        let by_hand = resp
+            .json::<serde_json::Value>()
+            .ok()
+            .and_then(|v| v["billing"]["by_hand"].as_u64())
+            .unwrap_or(0) as u32;
+        return Ok(AccountDeleted { by_hand });
     }
     Err(extract_wire_error(resp))
+}
+
+/// What the relay said when it deleted an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct AccountDeleted {
+    /// Paid subscriptions the relay could not cancel at the payment
+    /// provider (its answer's `billing.by_hand`): the writer must cancel
+    /// those some other way, or they renew.
+    pub by_hand: u32,
 }
 
 /// `GET /v1/account/email-status` — fetch the email address and verification
@@ -129,8 +145,41 @@ mod tests {
                 .header_exists("X-Sig");
             then.status(200).json_body(serde_json::json!({ "deleted": true }));
         });
-        delete_account(&server.base_url(), &dk, "u-1").unwrap();
+        // A relay with no billing (0.2.2, or self-hosted) says nothing
+        // about plans: nothing was left to cancel by hand.
+        assert_eq!(delete_account(&server.base_url(), &dk, "u-1").unwrap().by_hand, 0);
         m.assert();
+    }
+
+    /// The relay's answer names the subscriptions it could not cancel at
+    /// Creem (`billing.by_hand`); the app must hear it, or the writer
+    /// believes the plan ended when it will renew (3 Dec buyer cycle,
+    /// finding 4).
+    #[test]
+    fn delete_account_reports_a_plan_the_relay_could_not_cancel() {
+        let server = MockServer::start();
+        let dk = generate_device_keys();
+        server.mock(|when, then| {
+            when.method(DELETE).path("/v1/users/u-1");
+            then.status(200).json_body(serde_json::json!({
+                "deleted": true,
+                "billing": { "to_cancel": 1, "cancelled": 0, "by_hand": 1 }
+            }));
+        });
+        assert_eq!(delete_account(&server.base_url(), &dk, "u-1").unwrap().by_hand, 1);
+    }
+
+    /// A 2xx whose body is not what we expect still means the account is
+    /// gone: the delete must not be reported as failed because of it.
+    #[test]
+    fn delete_account_with_an_unreadable_answer_is_still_deleted() {
+        let server = MockServer::start();
+        let dk = generate_device_keys();
+        server.mock(|when, then| {
+            when.method(DELETE).path("/v1/users/u-1");
+            then.status(200).body("ok");
+        });
+        assert_eq!(delete_account(&server.base_url(), &dk, "u-1").unwrap().by_hand, 0);
     }
 
     #[test]

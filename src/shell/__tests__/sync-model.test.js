@@ -43,6 +43,25 @@ describe("syncStateLabel", () => {
     expect(syncStateLabel({ configured: false })).toBe("not set up");
   });
 
+  it("says full while a file waits for room on the relay, and why underneath", () => {
+    // 3 Dec buyer cycle, finding 2: the relay refused a file for lack of
+    // room and the phone still said "on", so the writer believed it was on
+    // their other devices. The worker keeps quota_exceeded in last_error
+    // for as long as the file waits (worker.rs ROOM_REFUSED).
+    const waiting = {
+      configured: true,
+      enabled: true,
+      last_error: "relay returned 429 quota_exceeded: an attachment is waiting for room on the relay",
+    };
+    expect(syncStateLabel(waiting)).toBe("full");
+    expect(syncStateNote(waiting)).toContain("waits on this phone");
+    // Any other error is not "full": a dropped connection is retried in
+    // the background and the phone still says "on".
+    expect(syncStateLabel({ ...waiting, last_error: "transport: connection reset" })).toBe("on");
+    // Turned off, it says off: nothing is being tried.
+    expect(syncStateLabel({ ...waiting, enabled: false })).toBe("off");
+  });
+
   it("reports a revoked device as revoked, not as on", () => {
     // The worker has already stopped by the time this flag is set — the
     // backend sets it on the `device_revoked` the relay answered with —
@@ -443,6 +462,26 @@ describe("delete account (App Store 5.1.1(v))", () => {
     expect(stay).toBe("keep the account");
     expect(confirm).toBe("delete the account");
     expect(deleteAccountSheet({ failed: true }).note).toContain("nothing was deleted");
+  });
+
+  it("says a paid plan stops renewing, since the relay cancels it, never to cancel it from a receipt", () => {
+    // 3 Dec buyer cycle, finding 4: the relay (0.3.0) cancels every live
+    // subscription of a deleted account at Creem, so "cancel it from your
+    // receipt" sent the writer to do what was already done.
+    const { note } = deleteAccountSheet();
+    expect(note).toContain("a paid plan on the account stops renewing");
+    expect(note).not.toContain("receipt");
+  });
+
+  it("after a delete the relay could not cancel a plan for, says so and offers no second delete", () => {
+    const after = deleteAccountSheet({ byHand: 1 });
+    expect(after.note).toContain("the account is deleted");
+    expect(after.note).toContain("hello@shizumu.app");
+    expect(after.stay).toBe("done");
+    // Not "nothing happens": the account is already gone, so a destructive
+    // row here would offer to delete what no longer exists.
+    expect(after.confirm).toBeNull();
+    expect(everySyncString()).toContain(after.note);
   });
 
   it("puts its sentences in the copy test", () => {

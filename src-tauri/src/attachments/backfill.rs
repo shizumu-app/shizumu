@@ -409,7 +409,21 @@ pub fn pending_object_upload_at(
 /// Record one failed upload attempt and hold the row back until the
 /// backoff expires. Best-effort: a row that cannot be updated is simply
 /// retried on the next tick, which is the behaviour this replaces.
-fn back_off(db: &Db, blob_hash: &str, now_ms: i64) {
+/// How many files this device wants synced that the relay last refused
+/// for lack of room, and that have not gone up since. Backed-off rows
+/// count too: a file waiting out its retry delay is still waiting.
+pub fn waiting_for_room(db: &Db) -> Result<i64, String> {
+    let conn = db.lock().map_err(|e| e.to_string())?;
+    conn.query_row(
+        "SELECT COUNT(*) FROM attachments \
+         WHERE sync = 1 AND object_key IS NULL AND upload_refused_for_room = 1",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn back_off(db: &Db, blob_hash: &str, now_ms: i64, refused_for_room: bool) {
     let Ok(conn) = db.lock() else { return };
     let attempts: i64 = conn
         .query_row(
@@ -421,9 +435,10 @@ fn back_off(db: &Db, blob_hash: &str, now_ms: i64) {
         + 1;
     let retry_at = now_ms.saturating_add(upload_retry_delay_ms(attempts));
     if let Err(e) = conn.execute(
-        "UPDATE attachments SET upload_attempts = ?1, upload_retry_at_ms = ?2 \
+        "UPDATE attachments SET upload_attempts = ?1, upload_retry_at_ms = ?2, \
+             upload_refused_for_room = ?4 \
          WHERE blob_hash = ?3",
-        rusqlite::params![attempts, retry_at, blob_hash],
+        rusqlite::params![attempts, retry_at, blob_hash, refused_for_room as i64],
     ) {
         log::warn!("object upload: could not record the failed attempt for {blob_hash}: {e}");
     }
@@ -449,6 +464,9 @@ fn back_off(db: &Db, blob_hash: &str, now_ms: i64) {
 pub struct UploadFailure {
     pub object_key: Option<String>,
     pub error: String,
+    /// The relay refused the object because the account has no room left
+    /// for it. Marked on the row so the worker can say sync is full.
+    pub refused_for_room: bool,
 }
 
 /// A failure that never got as far as a PUT. Lets a caller (and every
@@ -459,6 +477,7 @@ impl From<String> for UploadFailure {
         UploadFailure {
             object_key: None,
             error,
+            refused_for_room: false,
         }
     }
 }
@@ -554,9 +573,9 @@ where
                 // "retry in 30 seconds forever", though: back the row
                 // off so a file that cannot get through stops re-sending
                 // its whole body twice a minute.
-                let UploadFailure { object_key, error } = e.into();
+                let UploadFailure { object_key, error, refused_for_room } = e.into();
                 log::warn!("object upload: put {blob_hash}: {error}");
-                back_off(db, &blob_hash, now_ms);
+                back_off(db, &blob_hash, now_ms, refused_for_room);
                 // AND THE SAME DISCARD ITS SIBLING ARMS DO. "The PUT
                 // failed" is not "the relay has nothing": the transfer
                 // carries a whole-request deadline, and a relay that
@@ -628,7 +647,8 @@ where
             tx.execute(
                 "UPDATE attachments \
                  SET object_key = ?1, object_epoch = ?2, size_bytes = ?3, \
-                     upload_attempts = 0, upload_retry_at_ms = 0 \
+                     upload_attempts = 0, upload_retry_at_ms = 0, \
+                     upload_refused_for_room = 0 \
                  WHERE blob_hash = ?4",
                 rusqlite::params![&object_key, object_epoch, size_bytes, &blob_hash],
             )
@@ -679,7 +699,7 @@ where
             // op was rolled back — is the stranding this transaction
             // exists to prevent.
             log::warn!("object upload: record reference for {blob_hash}: {e}");
-            back_off(db, &blob_hash, now_ms);
+            back_off(db, &blob_hash, now_ms, false);
             if let Err(e) = discard(&object_key) {
                 log::warn!(
                     "object upload: could not delete the unreferenced object {object_key} \
@@ -787,6 +807,7 @@ pub fn run_object_upload_at(
             // the relay committed nothing.
             Err(e) => Err(UploadFailure {
                 object_key: Some(object_key),
+                refused_for_room: crate::sync::wire::attachment_object::refused_for_room(&e),
                 error: e.to_string(),
             }),
         }
@@ -2263,6 +2284,7 @@ mod tests {
             Err(UploadFailure {
                 object_key: Some("obj-timed-out".into()),
                 error: "transport: operation timed out".into(),
+                refused_for_room: false,
             })
         };
         let mut discarded: Vec<String> = Vec::new();

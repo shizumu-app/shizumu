@@ -5537,7 +5537,7 @@ dependencies = [
 
 [[package]]
 name = "shizumu"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "age",
  "base64 0.22.1",

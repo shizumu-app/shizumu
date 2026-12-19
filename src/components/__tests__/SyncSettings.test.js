@@ -105,6 +105,42 @@ describe("SyncSettings", () => {
     expect(target.textContent).toContain("relay.example");
   });
 
+  // ===== App Store rule 3.1.1 =====
+  // An iPad wider than 768px boots this desktop layout; on it there must be
+  // no license key to redeem (store-purchase.js). Elsewhere the field stays.
+  describe("purchase prompts by device", () => {
+    const realUA = navigator.userAgent;
+    const realTouch = navigator.maxTouchPoints;
+    function asDevice(userAgent, maxTouchPoints) {
+      Object.defineProperty(navigator, "userAgent", { value: userAgent, configurable: true });
+      Object.defineProperty(navigator, "maxTouchPoints", { value: maxTouchPoints, configurable: true });
+    }
+    afterEach(() => asDevice(realUA, realTouch));
+    const configured = {
+      configured: true,
+      enabled: false,
+      relay_url: "https://relay.example",
+      device_id: "device-1234567890",
+    };
+
+    it("an iPad (desktop-class Mac user agent, touch) shows no license key field", async () => {
+      asDevice("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", 5);
+      syncStatus.mockResolvedValue(configured);
+      const { target } = render(SyncSettings, {});
+      await settle();
+      expect(target.textContent).toContain("relay.example");
+      expect(target.querySelector('[aria-label="license key"]')).toBeNull();
+    });
+
+    it("a Linux desktop still shows the license key field", async () => {
+      asDevice("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15", 0);
+      syncStatus.mockResolvedValue(configured);
+      const { target } = render(SyncSettings, {});
+      await settle();
+      expect(target.querySelector('[aria-label="license key"]')).not.toBeNull();
+    });
+  });
+
   // ===== revoked device =====
   // Task 4 (mobile-stability): the backend flips `revoked: true` in the
   // sync_status DTO once the worker sees a 401 device_revoked and stops

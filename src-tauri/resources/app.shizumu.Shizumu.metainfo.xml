@@ -199,6 +199,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.0.1" date="2026-12-18">
+      <description>
+        <p>Delete your account from the laptop. The phone could already do it. Now sync settings on the desktop has it too, in the danger zone. Your writing stays on the device, and a paid plan on the account stops renewing.</p>
+        <p>Sync says when the relay is full. A file the relay has no room for used to fail quietly. Now sync shows full, says the file waits on this device, and sends it once there is room. Your writing keeps syncing either way.</p>
+      </description>
+    </release>
     <release version="1.0.0" date="2026-12-02">
       <description>
         <p>1.0 is the version the stores carry. It is 0.8.4, the build you may already have, with one addition for what comes next. Nothing else in the app changes.</p>

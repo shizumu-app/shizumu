@@ -6,7 +6,7 @@ a private writing app where you write to think.
 > pin what matters.
 > trail what continues.
 
-[website](https://shizumu.app) · [try it in your browser](https://shizumu.app/try/) · [download](https://shizumu.app/#download)
+[website](https://shizumu.app) · [try it in your browser](https://shizumu.app/try/) · [download](https://shizumu.app/#download) · [google play](https://play.google.com/store/apps/details?id=app.shizumu.Shizumu) · [app store](https://apps.apple.com/app/id6814965150) · [flathub](https://flathub.org/apps/app.shizumu.Shizumu)
 
 [![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
 
@@ -49,3 +49,9 @@ sudo dnf install webkit2gtk4.1-devel libsoup3-devel javascriptcoregtk4.1-devel g
 
 apache-2.0. see [LICENSE](./LICENSE). the sync relay is a separate
 repository and stays agpl-3.0-or-later: [shizumu-relay](https://github.com/shizumu-app/shizumu-relay).
+
+## support
+
+the app is free and stays free. sync through our relay costs money to run; if
+you would rather it kept running, [support it on ko-fi](https://ko-fi.com/shizumu).
+supporting buys nothing.

@@ -82,6 +82,7 @@
 import { deviceStaleness } from "../lib/device-staleness.js";
 // The hosted relay, the one this phone can delete an account on.
 import { HOSTED_RELAY_URL } from "./sync-setup-model.js";
+import { deleteAccountNotes, deleteAccountShows, deleteAccountWords } from "../lib/delete-account.js";
 
 /** What a device row with no label of its own is called. The desktop's
  *  own word, so one account does not read two ways across two trees. */
@@ -106,7 +107,7 @@ export const UNNAMED_NEW_DEVICE = "another device";
  * printing the second for the first would tell a synced user their
  * account is gone for as long as the round trip takes.
  *
- * @param {{configured?: boolean, enabled?: boolean, revoked?: boolean}|null} [status]
+ * @param {{configured?: boolean, enabled?: boolean, revoked?: boolean, last_error?: string|null}|null} [status]
  * @returns {string}
  */
 export function syncStateLabel(status) {
@@ -116,7 +117,13 @@ export function syncStateLabel(status) {
   // backend sets this on the `device_revoked` the relay answered with,
   // and `enabled` can still be true underneath it (commands.rs:4910-4914).
   if (status.revoked) return "revoked";
-  return status.enabled ? "on" : "off";
+  if (!status.enabled) return "off";
+  // A file the relay refused for lack of room (3 Dec buyer cycle, finding
+  // 2). The worker keeps this in last_error for as long as one waits, so
+  // "on" here would say the file is on the other devices when it is not.
+  // The same codes SyncStatusPill.svelte reads as "full" on the desktop.
+  if (/quota_exceeded|storage_cap_exceeded/.test(status.last_error ?? "")) return "full";
+  return "on";
 }
 
 /** The sentence under the state row, for the two states a single word
@@ -127,6 +134,7 @@ const STATE_NOTES = Object.freeze({
   "not set up":
     "this device is not on an account. pair it with a device that already syncs, or set up sync here.",
   revoked: "this device was removed from the account, and sync has stopped.",
+  full: "the relay has no room left for a file from this phone, so it waits on this phone. your writing still syncs, and the file goes up once there is room.",
 });
 
 /**
@@ -264,46 +272,29 @@ const DISCONNECT_NOTES = Object.freeze({
 
 export const DELETE_ACCOUNT = "delete account";
 
-const trimSlash = (u) => String(u ?? "").replace(/\/+$/, "");
-
 /**
- * May the sync screen offer `delete account`.
- *
- * App Store rule 5.1.1(v): an app that creates an account must delete it,
- * in the app. `sync_delete_account` signs `DELETE /v1/users/<uid>` with
- * this phone's key, so it needs an account (`configured`) the phone is
- * still on (not `revoked`: the relay refuses a removed device), on the
- * hosted relay: a self-hosted relay belongs to whoever runs it, and the
- * relay answers `endpoint_disabled` there.
+ * May the sync screen offer `delete account`. The rule lives in
+ * src/lib/delete-account.js, shared with the desktop.
  *
  * @param {{configured?: boolean, revoked?: boolean, relay_url?: string|null}|null} [status]
  * @returns {boolean}
  */
 export function deleteAccountRowShows(status) {
-  if (!status?.configured || status.revoked) return false;
-  return Boolean(HOSTED_RELAY_URL) && trimSlash(status.relay_url) === trimSlash(HOSTED_RELAY_URL);
+  return deleteAccountShows(status, HOSTED_RELAY_URL);
 }
 
-const DELETE_ACCOUNT_NOTES = Object.freeze({
-  ask:
-    "this deletes the account on the relay, with every device on it and everything it holds there. it cannot be undone. your writing stays on this phone, and your other devices stop syncing. a paid plan is billed by its provider: cancel it from your receipt.",
-  failed:
-    "the relay could not be reached, so nothing was deleted. try again when this phone is online.",
-});
+const DELETE_ACCOUNT_NOTES = deleteAccountNotes("this phone");
 
 /**
  * What the delete sheet says, and its two rows: `stay` first and the
- * destructive row last, disconnectSheet's order.
+ * destructive row last, disconnectSheet's order. After a delete whose plan
+ * the relay could not cancel, only the note and `done`.
  *
- * @param {{failed?: boolean}} [opts]
- * @returns {{ note: string, stay: string, confirm: string }}
+ * @param {{failed?: boolean, byHand?: number}} [opts]
+ * @returns {{ note: string, stay: string, confirm: string|null }}
  */
-export function deleteAccountSheet({ failed = false } = {}) {
-  return {
-    note: failed ? DELETE_ACCOUNT_NOTES.failed : DELETE_ACCOUNT_NOTES.ask,
-    stay: "keep the account",
-    confirm: "delete the account",
-  };
+export function deleteAccountSheet({ failed = false, byHand = 0 } = {}) {
+  return deleteAccountWords({ failed, byHand, here: "this phone" });
 }
 
 /** The sheet's cancel, said as what it keeps. Neutral, so it is true of

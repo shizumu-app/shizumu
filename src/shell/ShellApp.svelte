@@ -2635,15 +2635,22 @@
    *  again saying so. */
   let deletingAccount = false;
   let deleteAccountFailed = $state(false);
-  const deleteAccountWords = $derived(deleteAccountSheet({ failed: deleteAccountFailed }));
+  /** Plans the relay could not cancel when it deleted the account (its
+   *  answer's billing.by_hand): the sheet opens again to say so. */
+  let deleteAccountByHand = $state(0);
+  const deleteAccountWords = $derived(
+    deleteAccountSheet({ failed: deleteAccountFailed, byHand: deleteAccountByHand }),
+  );
 
   async function deleteSyncAccount() {
     openSheet = null;
     if (deletingAccount) return;
     deletingAccount = true;
     let failed = false;
+    let byHand = 0;
     try {
-      await syncDeleteAccount();
+      const deleted = await syncDeleteAccount();
+      byHand = deleted?.by_hand ?? 0;
     } catch (err) {
       console.error("shell: could not delete the sync account", err);
       failed = true;
@@ -2654,6 +2661,9 @@
     if (live && !syncState?.configured) pairPhase = "waiting";
     if (failed) {
       deleteAccountFailed = true;
+      openSheet = "sync-delete-account";
+    } else if (byHand > 0) {
+      deleteAccountByHand = byHand;
       openSheet = "sync-delete-account";
     }
   }
@@ -6709,6 +6719,7 @@
     }}
     onDeleteAccount={() => {
       deleteAccountFailed = false;
+      deleteAccountByHand = 0;
       openSheet = "sync-delete-account";
     }}
   />
@@ -7537,7 +7548,9 @@
   <Note size="base">{deleteAccountWords.note}</Note>
   <RowGroup flush>
     <Row label={deleteAccountWords.stay} kind="action" onSelect={() => dismissedSheet("sync-delete-account")} />
-    <Row label={deleteAccountWords.confirm} destructive={true} onSelect={deleteSyncAccount} />
+    {#if deleteAccountWords.confirm}
+      <Row label={deleteAccountWords.confirm} destructive={true} onSelect={deleteSyncAccount} />
+    {/if}
   </RowGroup>
 </Sheet>
 
