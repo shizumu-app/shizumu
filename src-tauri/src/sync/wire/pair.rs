@@ -116,22 +116,52 @@ fn signed_post_empty(
     interpret_empty(resp)
 }
 
-fn signed_get_json<R: serde::de::DeserializeOwned>(
-    client: &reqwest::blocking::Client,
-    device_keys: &DeviceKeys,
+/// The relays, by base url, that do not read the pair token from a header.
+static ASK_IN_URL: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// A pairing GET. The token goes in a header, not the url: a url is written
+/// to the relay's access log and every backup of it, and this one is a live
+/// pairing secret. A relay older than 0.3.1 reads the url only and answers
+/// 400 to anything else, so it is asked again the way it knows, and from
+/// then on asked that way at once: the pairing routes share a small
+/// allowance per address. `signed_by` signs the request where the route
+/// wants it.
+fn get_with_token<R: serde::de::DeserializeOwned>(
     base_url: &str,
     path: &str,
+    pair_token: &str,
+    signed_by: Option<&DeviceKeys>,
 ) -> Result<R, WireError> {
-    let headers = sign_request(device_keys, "GET", path, b"");
-    let url = format!("{}{}", normalize_base_url(base_url), path);
-    let resp = client
-        .get(&url)
-        .header("X-Device-Id", &headers.device_id)
-        .header("X-Timestamp", &headers.timestamp)
-        .header("X-Nonce", &headers.nonce)
-        .header("X-Sig", &headers.signature)
-        .send()
-        .map_err(|e| WireError::Transport(e.to_string()))?;
+    let client = build_client()?;
+    let base = normalize_base_url(base_url).to_string();
+    let send = |path: &str, header: bool| {
+        let mut req = client.get(format!("{base}{path}"));
+        if let Some(keys) = signed_by {
+            let h = sign_request(keys, "GET", path, b"");
+            req = req
+                .header("X-Device-Id", &h.device_id)
+                .header("X-Timestamp", &h.timestamp)
+                .header("X-Nonce", &h.nonce)
+                .header("X-Sig", &h.signature);
+        }
+        if header {
+            req = req.header("x-pair-token", pair_token);
+        }
+        req.send().map_err(|e| WireError::Transport(e.to_string()))
+    };
+    let known_old = ASK_IN_URL.lock().map(|v| v.contains(&base)).unwrap_or(false);
+    if !known_old {
+        let resp = send(path, true)?;
+        if resp.status().as_u16() != 400 {
+            return interpret(resp);
+        }
+    }
+    let resp = send(&format!("{path}?pair_token={pair_token}"), false)?;
+    if !known_old && resp.status().as_u16() != 400 {
+        if let Ok(mut v) = ASK_IN_URL.lock() {
+            v.push(base.clone());
+        }
+    }
     interpret(resp)
 }
 
@@ -181,11 +211,7 @@ pub fn pair_ephemeral(
     user_id: &str,
     pair_token: &str,
 ) -> Result<PairEphemeralResponse, WireError> {
-    let client = build_client()?;
-    let path = format!(
-        "/v1/users/{user_id}/devices/pair/ephemeral?pair_token={pair_token}"
-    );
-    signed_get_json(&client, device_keys, base_url, &path)
+    get_with_token(base_url, &format!("/v1/users/{user_id}/devices/pair/ephemeral"), pair_token, Some(device_keys))
 }
 
 #[derive(Debug, Serialize)]
@@ -300,16 +326,7 @@ pub fn pair_fetch_wrapped(
     user_id: &str,
     pair_token: &str,
 ) -> Result<PairWrappedResponse, WireError> {
-    let client = build_client()?;
-    let path = format!(
-        "/v1/users/{user_id}/devices/pair/wrapped?pair_token={pair_token}"
-    );
-    let url = format!("{}{}", normalize_base_url(base_url), path);
-    let resp = client
-        .get(&url)
-        .send()
-        .map_err(|e| WireError::Transport(e.to_string()))?;
-    interpret(resp)
+    get_with_token(base_url, &format!("/v1/users/{user_id}/devices/pair/wrapped"), pair_token, None)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -327,16 +344,7 @@ pub fn pair_status(
     user_id: &str,
     pair_token: &str,
 ) -> Result<PairStatusResponse, WireError> {
-    let client = build_client()?;
-    let path = format!(
-        "/v1/users/{user_id}/devices/pair/status?pair_token={pair_token}"
-    );
-    let url = format!("{}{}", normalize_base_url(base_url), path);
-    let resp = client
-        .get(&url)
-        .send()
-        .map_err(|e| WireError::Transport(e.to_string()))?;
-    interpret(resp)
+    get_with_token(base_url, &format!("/v1/users/{user_id}/devices/pair/status"), pair_token, None)
 }
 
 #[cfg(test)]
@@ -381,6 +389,53 @@ mod tests {
         r.unwrap();
     }
 
+    /// A relay older than 0.3.1 reads the token from the url only, and the
+    /// relay people host themselves was still 0.1.0 when the app moved to
+    /// the header. Each of the three reads falls back, and after the first
+    /// refusal asks that relay the old way at once.
+    #[test]
+    fn a_relay_that_does_not_read_the_header_is_asked_the_old_way() {
+        let server = MockServer::start();
+        let dk = generate_device_keys();
+        let refused = server.mock(|when, then| {
+            when.method(GET).header_exists("x-pair-token");
+            then.status(400).body("Failed to deserialize query string: missing field `pair_token`");
+        });
+        let old = |what: &str, body: serde_json::Value| {
+            server.mock(|when, then| {
+                when.method(GET).path(format!("/v1/users/u/devices/pair/{what}")).query_param("pair_token", "tok");
+                then.status(200).json_body(body);
+            })
+        };
+        let eph = old("ephemeral", serde_json::json!({ "ephemeral_pub": "AAAA" }));
+        old("wrapped", serde_json::json!({ "wrapped": "BBBB" }));
+        old("status", serde_json::json!({ "status": "pending" }));
+        let url = server.base_url();
+        assert_eq!(pair_ephemeral(&url, &dk, "u", "tok").unwrap().ephemeral_pub, "AAAA");
+        assert_eq!(pair_fetch_wrapped(&url, "u", "tok").unwrap().wrapped, "BBBB");
+        assert_eq!(pair_status(&url, "u", "tok").unwrap().status, "pending");
+        eph.assert_hits(1);
+        refused.assert_hits(1);
+    }
+
+    /// A relay that reads the header never gets the token in a url, not even
+    /// when it answers that the token is unknown.
+    #[test]
+    fn the_token_stays_out_of_the_url_where_the_header_is_read() {
+        let server = MockServer::start();
+        server.mock(|when, then| {
+            when.method(GET).path("/v1/users/u/devices/pair/status").header("x-pair-token", "tok");
+            then.status(404).json_body(serde_json::json!({ "error": { "code": "pair_token_unknown", "message": "" } }));
+        });
+        let in_url = server.mock(|when, then| {
+            when.method(GET).query_param_exists("pair_token");
+            then.status(200).json_body(serde_json::json!({ "status": "pending" }));
+        });
+        let err = pair_status(&server.base_url(), "u", "tok").unwrap_err();
+        assert!(err.to_string().contains("pair_token_unknown"), "{err}");
+        in_url.assert_hits(0);
+    }
+
     /// 404 pair_token_unknown surfaces as Wire error so the UI can
     /// distinguish "expired token, regenerate QR" from transport
     /// failures.
@@ -423,7 +478,7 @@ mod tests {
     }
 
     /// Existing device fetches the new device's ephemeral_pub via
-    /// signed GET. Query-string carries pair_token.
+    /// signed GET. A header carries pair_token.
     #[test]
     fn pair_ephemeral_round_trips() {
         let server = MockServer::start();
@@ -431,7 +486,7 @@ mod tests {
         let mock = server.mock(|when, then| {
             when.method(GET)
                 .path("/v1/users/u/devices/pair/ephemeral")
-                .query_param("pair_token", "tok")
+                .header("x-pair-token", "tok")
                 .header_exists("X-Sig");
             then.status(200)
                 .json_body(serde_json::json!({"ephemeral_pub":"AAAA"}));
@@ -463,7 +518,7 @@ mod tests {
         let mock = server.mock(|when, then| {
             when.method(GET)
                 .path("/v1/users/u/devices/pair/wrapped")
-                .query_param("pair_token", "tok");
+                .header("x-pair-token", "tok");
             then.status(200)
                 .json_body(serde_json::json!({"wrapped":"YWdlMQo="}));
         });
@@ -507,7 +562,7 @@ mod tests {
         server.mock(|when, then| {
             when.method(GET)
                 .path("/v1/users/u/devices/pair/status")
-                .query_param("pair_token", "tok-pending");
+                .header("x-pair-token", "tok-pending");
             then.status(200).json_body(serde_json::json!({"status":"pending"}));
         });
         let r = pair_status(&server.base_url(), "u", "tok-pending").unwrap();
@@ -517,7 +572,7 @@ mod tests {
         server.mock(|when, then| {
             when.method(GET)
                 .path("/v1/users/u/devices/pair/status")
-                .query_param("pair_token", "tok-ready");
+                .header("x-pair-token", "tok-ready");
             then.status(200).json_body(serde_json::json!({
                 "status":"ready",
                 "user_id":"u-final",

@@ -16,7 +16,7 @@ const BASELINED = [
 
 const MARKETING = [
   "mk-blocks", "mk-decision", "mk-evidence", "mk-evidence-subject",
-  "mk-memory", "mk-mention", "mk-tasks", "mk-tools", "mk-trail",
+  "mk-memory", "mk-mention", "mk-tasks", "mk-tools", "mk-trail", "mk-model",
   "mk-shell-memory", "mk-shell-tools", "mk-shell-trail",
 ];
 

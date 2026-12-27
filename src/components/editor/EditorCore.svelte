@@ -53,6 +53,7 @@
   import { keepUnsaved, readKeptUnsaved } from "../../lib/editor/kept-unsaved.js";
   import { fragmentJSON } from "../../lib/yjs/fragment-json.js";
   import { setContentAsLoad } from "../../lib/extensions/block-id.js";
+  import { forgetUndo } from "../../lib/editor/forget-undo.js";
   import { fillDerivedBlockIds, stripBlockIdsFromJSON } from "../../lib/block-id.js";
 
   let {
@@ -795,6 +796,7 @@
           content = judgeFormat(loadable(initialContent), pageId, editor.schema);
         }
         setContentAsLoad(editor, content);
+        forgetUndo(editor);
         // The new page as loaded is the baseline, not null: the setContent
         // above schedules a save, and a save of exactly this copy is an echo.
         pulledJson = JSON.stringify(editor.getJSON());

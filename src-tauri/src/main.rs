@@ -13,5 +13,9 @@ fn main() {
     std::env::set_var("WEBKIT_DISABLE_COMPOSITING_MODE", "1");
   }
 
+  // The same renderer's other failure on Nvidia: a blank window (github 12).
+  #[cfg(target_os = "linux")]
+  shizumu_lib::webkit_env::disable_dmabuf_on_nvidia();
+
   shizumu_lib::run();
 }

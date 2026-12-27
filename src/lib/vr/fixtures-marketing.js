@@ -240,11 +240,14 @@ const PINS = [
   },
 ];
 
-async function seedPins(invoke, trails, sourcePageId) {
+/** `source` is one page id for every pin, or a page id per trail key. Pins
+ *  follow their page onto a trail (set_focus_lineage), so a scene that puts
+ *  today's page on a trail while filming must not have made them all there. */
+async function seedPins(invoke, trails, source) {
   for (const pin of PINS) {
     await invoke("create_pin", {
       lineageId: trails[pin.trail].id,
-      sourcePageId,
+      sourcePageId: typeof source === "string" ? source : source[pin.trail] ?? source.loose,
       objectType: pin.objectType || "note",
       title: pin.title,
       content: pin.content || doc([p(pin.body)]),
@@ -285,13 +288,16 @@ const DAYS = [
 ];
 
 async function seedPriorDays(invoke, trails) {
+  const pageOn = {};
   for (let i = 0; i < DAYS.length; i += 1) {
     const [trailKey, focus, lines] = DAYS[i];
     const { page } = await invoke("create_new_page", { date: dayBefore(i + 1) });
     await invoke("update_what_matters_now", { pageId: page.id, text: focus });
     await invoke("set_focus_lineage", { pageId: page.id, lineageId: trails[trailKey].id });
     await invoke("save_page_content", { pageId: page.id, contentJson: doc(lines.map(p)) });
+    pageOn[trailKey] ??= page.id;
   }
+
   // One untrailed page. Most writing belongs to nothing; a memory shot with
   // every page neatly trailed would be a lie about the product.
   const { page: loose } = await invoke("create_new_page", { date: dayBefore(DAYS.length + 1) });
@@ -304,6 +310,8 @@ async function seedPriorDays(invoke, trails) {
     // the site's video.
     contentJson: doc([p("not every page belongs to something. most of it is fuel for the next one, and that is the point.")]),
   });
+  pageOn.loose = loose.id;
+  return pageOn;
 }
 
 /** Today's page, trailed to v0.8 with the release focus line. */
@@ -464,22 +472,32 @@ export async function marketingMention(invoke) {
  *  a page that already fills the viewport puts them below the fold where
  *  the camera cannot see them arrive.
  */
-export async function marketingTrail(invoke) {
+async function untrailedToday(invoke, focus, line) {
   const trails = await seedTrails(invoke);
   const { page } = await invoke("get_or_create_today", {});
   // No set_focus_lineage: `wasUntrailed` in Page.svelte is what arms the
   // carry-forward, and it reads page.lineage_id. Trail this page here and
   // the clip records nothing happening.
-  await invoke("update_what_matters_now", { pageId: page.id, text: "back on the relay after two weeks" });
+  await invoke("update_what_matters_now", { pageId: page.id, text: focus });
   await invoke("save_page_content", {
     pageId: page.id,
     contentJson: doc([
-      p("picking the pairing work back up. i know i wrote the ordering rule down somewhere and i am not going looking for it."),
+      p(line),
     ]),
   });
-  await seedPriorDays(invoke, trails);
-  await seedPins(invoke, trails, page.id);
+  const pageOn = await seedPriorDays(invoke, trails);
+  await seedPins(invoke, trails, pageOn);
 }
+
+export const marketingTrail = (invoke) => untrailedToday(invoke,
+  "back on the relay after two weeks",
+  "picking the pairing work back up. i know i wrote the ordering rule down somewhere and i am not going looking for it.");
+
+/** model — the same untrailed page, about the release, so the pin the docs'
+ *  panel clip puts on it is the one the writer is after. */
+export const marketingModel = (invoke) => untrailedToday(invoke,
+  "getting 0.8 out this week",
+  "two things left to write and then i can tag it. i kept a checklist for this last time.");
 
 /** blocks-slash / table picker / chart builder — a page with a line to type on. */
 export async function marketingBlocks(invoke) {
@@ -579,6 +597,7 @@ export async function marketingEvidenceSubject(invoke) {
 export const MARKETING_FIXTURES = {
   marketingTasks,
   marketingTrail,
+  marketingModel,
   marketingTools,
   marketingMemory,
   marketingMention,

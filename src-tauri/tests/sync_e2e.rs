@@ -685,6 +685,10 @@ fn upload_objects(
     device_keys: &keys::DeviceKeys,
     user_keys: &keys::UserKeys,
 ) -> usize {
+    // The app runs one upload pass at a time per process, and a second one
+    // sends nothing. These tests share a process, so they take turns.
+    static ONE_PASS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_PASS.lock().unwrap_or_else(|e| e.into_inner());
     shizumu_lib::attachments::backfill::run_object_upload_at(
         db,
         app_dir,

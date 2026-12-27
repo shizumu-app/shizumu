@@ -859,7 +859,7 @@
     await loadRailFocuses();
 
     // First-time discrete trail assignment for this page → inject every
-    // carry-forward pin (auto_insert=1) of the trail and its ancestors.
+    // carry-forward pin (auto_insert=1) the trail itself owns, not its ancestors'.
     // Re-assignments between trails do not re-inject.
     if (wasUntrailed) {
       await injectCarryForwardPins(lid);

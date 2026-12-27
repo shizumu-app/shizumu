@@ -1516,6 +1516,10 @@ export const SCENES = {
     space: "page", fixture: MARKETING_FIXTURES.marketingTrail,
     onboarding: false, marketing: true,
   },
+  "mk-model": {
+    space: "page", fixture: MARKETING_FIXTURES.marketingModel,
+    onboarding: false, marketing: true,
+  },
   "mk-tools": {
     space: "page", fixture: MARKETING_FIXTURES.marketingTools,
     onboarding: false, marketing: true,

@@ -370,6 +370,33 @@ describe("EditorCore — the lifted block", () => {
     expect(editor.view.dom.querySelector(".ps-lifted")).toBeNull();
   });
 
+  it("undo stops at the page: it never brings back the page she was on before", async () => {
+    // Seen in the app on 2026-12-27: a page opened, ctrl+z once, and the
+    // page before it was in its place and saved over its words.
+    vi.useFakeTimers();
+    const onEditor = vi.fn();
+    const props = reactiveProps({ pageId: "p1", initialContent: doc(para("the shed")), onEditor });
+    render(EditorCore, props);
+    await settle();
+    await vi.advanceTimersByTimeAsync(1500);
+    const editor = onEditor.mock.calls.at(-1)[0];
+    editor.commands.insertContentAt(1, "sunday at ");
+    Object.assign(props, { pageId: "p2", initialContent: doc(para("the night train")) });
+    await settle(); await vi.advanceTimersByTimeAsync(2000);
+    savePageContent.mockClear();
+    expect(editor.can().undo()).toBe(false);
+    editor.commands.undo();
+    expect(editor.getText()).toContain("the night train");
+    // What she writes on the new page is still hers to take back.
+    editor.commands.insertContentAt(1, "maybe ");
+    editor.commands.undo();
+    expect(editor.getText().trim()).toBe("the night train");
+    editor.commands.undo();
+    expect(editor.getText().trim()).toBe("the night train");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(savePageContent.mock.calls.some((c) => JSON.stringify(c).includes("the shed"))).toBe(false);
+  });
+
   it("keeps the lift out of the undo stack", async () => {
     // A writer who drags a block and presses undo means the MOVE. If the
     // lift were undoable, the first undo would spend itself putting a

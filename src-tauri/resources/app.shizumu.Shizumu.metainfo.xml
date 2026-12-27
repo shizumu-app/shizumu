@@ -127,10 +127,10 @@
   </categories>
 
   <keywords>
-    <keyword>writing</keyword>
-    <keyword>notebook</keyword>
     <keyword>journal</keyword>
     <keyword>diary</keyword>
+    <keyword>notebook</keyword>
+    <keyword>writing</keyword>
     <keyword>notes</keyword>
     <keyword>note-taking</keyword>
     <keyword>notetaking</keyword>
@@ -199,6 +199,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.0.2" date="2026-12-24">
+      <description>
+        <p>The window opens on linux with nvidia's driver. On some machines with nvidia's own driver the app started and the window stayed blank. It now notices that driver and draws the window a way that works.</p>
+      </description>
+    </release>
     <release version="1.0.1" date="2026-12-18">
       <description>
         <p>Delete your account from the laptop. The phone could already do it. Now sync settings on the desktop has it too, in the danger zone. Your writing stays on the device, and a paid plan on the account stops renewing.</p>

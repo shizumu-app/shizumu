@@ -1241,29 +1241,18 @@ describe("ShellApp — the modal slot", () => {
     clip.restore();
   });
 
-  it("undoes an edit, and opens already live on a step nobody typed", async () => {
-    // disabledIdsFor's canUndo branch reaching the slot for the first time,
-    // and it did not answer what this test was first written to assert.
-    //
-    // "A freshly opened page has nothing to undo" is false. EditorCore
-    // constructs the editor WITH the page's content and then its
-    // page-switch effect calls setContent with the same content again
-    // (EditorCore:461), as an ordinary history-tracked transaction — so
-    // undo is live from the first frame, on a step the writer did not make.
-    // Written down rather than asserted away because the button is right on
-    // its own terms: the step is a replace of the doc by itself, so pressing
-    // it changes nothing, which the assertion below pins. It stops being
-    // harmless the day that setContent is handed content differing from the
-    // constructor's, and then the first press blanks the page.
+  it("opens with nothing to undo, and undoes an edit", async () => {
+    // Loading a page is a history step to TipTap, so undo used to be live
+    // from the first frame. On the first page it changed nothing; after a
+    // page switch it put the page before in this one's place and the save
+    // kept it. EditorCore now empties the history once a page is in
+    // (lib/editor/forget-undo.js), so a page just opened is dead here.
     api.getOrCreateToday.mockResolvedValue(textPage());
     const { target } = render(ShellApp, { editing: true, keyboardOpen: true });
     await settleWithEditor();
     const ed = editorOf(target);
-    const opened = JSON.stringify(ed.getJSON());
-
-    expect(target.querySelector('[data-button-id="undo"]').disabled).toBe(false);
-    tap(target, "undo");
-    expect(JSON.stringify(ed.getJSON())).toBe(opened);
+    const undo = () => target.querySelector('[data-button-id="undo"]');
+    expect(undo().disabled).toBe(true);
 
     // The half that is the actual requirement: an edit on the page is
     // undoable from the strip. Made by a transaction rather than by a strip
@@ -1276,6 +1265,7 @@ describe("ShellApp — the modal slot", () => {
     ed.chain().insertContentAt(1, "more ").run();
     flushSync();
     expect(ed.state.doc.firstChild.textContent).toBe("more kept going");
+    expect(undo().disabled).toBe(false);
 
     tap(target, "undo");
     expect(ed.state.doc.firstChild.textContent).toBe("kept going");
@@ -1286,10 +1276,9 @@ describe("ShellApp — the modal slot", () => {
     // empty block and `insert` on a closed page are gone from the strip;
     // `undo` with an empty history stack must not be, or the strip would
     // change shape on the writer's first keystroke (toolbar-state.js's
-    // test "would be wrong to hide undo" says why). Reached by draining the
-    // history the mount dirtied — the test above records that a fresh page
-    // opens with one step on it — so the state is a real one rather than a
-    // fabricated snapshot.
+    // test "would be wrong to hide undo" says why). A page
+    // just opened is that state, a real one rather than a fabricated
+    // snapshot, and a press on the dead button leaves it so.
     //
     // Proven red: moving `disabledIdsFor(snapshot)` from `disabledIds` to
     // `unavailableIds` in ShellApp hides the button, and the first

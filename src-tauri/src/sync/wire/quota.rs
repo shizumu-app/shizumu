@@ -8,7 +8,7 @@
 //!
 //! Shape mirrors `devices::list_devices` — a one-shot signed GET that
 //! parses a single JSON envelope. Header names match what
-//! `signed_get_json` in `pair.rs` emits (`X-Device-Id`, `X-Timestamp`,
+//! `get_with_token` in `pair.rs` emits (`X-Device-Id`, `X-Timestamp`,
 //! `X-Nonce`, `X-Sig`); the relay accepts either casing.
 
 use crate::sync::keys::DeviceKeys;

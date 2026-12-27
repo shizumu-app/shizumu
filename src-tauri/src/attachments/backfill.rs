@@ -764,6 +764,14 @@ pub fn upload_pass() -> Option<std::sync::MutexGuard<'static, ()>> {
     }
 }
 
+/// The unit tests share one process, so one test's upload pass would make
+/// another's skip and assert on nothing. They take turns instead.
+#[cfg(test)]
+fn test_turn() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn run_object_upload_at(
     db: &Db,
     app_dir: &std::path::Path,
@@ -775,6 +783,8 @@ pub fn run_object_upload_at(
 ) -> Result<usize, String> {
     // One pass at a time across the process: the startup sweep and the
     // worker's tick each ran one over the same pending list (upload_pass).
+    #[cfg(test)]
+    let _turn = test_turn();
     let Some(_pass) = upload_pass() else {
         log::info!("object upload: another pass is uploading; this one waits for the next tick");
         return Ok(0);
@@ -1394,6 +1404,7 @@ mod tests {
         // (beta-launch.md, known-unfixed). The second pass now does nothing,
         // which is right: the file is still pending when the first is done,
         // or uploaded by it, and the next tick finds whichever it is.
+        let _turn = test_turn();
         let first = upload_pass();
         assert!(first.is_some(), "a pass takes the upload when none runs");
         assert!(upload_pass().is_none(), "a second pass while one runs takes nothing");

@@ -8,6 +8,10 @@ a private writing app where you write to think.
 
 [website](https://shizumu.app) · [try it in your browser](https://shizumu.app/try/) · [download](https://shizumu.app/#download) · [google play](https://play.google.com/store/apps/details?id=app.shizumu.Shizumu) · [app store](https://apps.apple.com/app/id6814965150) · [flathub](https://flathub.org/apps/app.shizumu.Shizumu)
 
+<a href="https://flathub.org/apps/app.shizumu.Shizumu"><img alt="download on flathub" height="40" src="https://shizumu.app/assets/badges/flathub.png"></a>
+<a href="https://play.google.com/store/apps/details?id=app.shizumu.Shizumu"><img alt="get it on google play" height="58" src="https://shizumu.app/assets/badges/googleplay.png"></a>
+<a href="https://apps.apple.com/app/id6814965150"><img alt="download on the app store" height="40" src="https://shizumu.app/assets/badges/appstore.svg"></a>
+
 [![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
 
 ## quick start

@@ -10,6 +10,8 @@ pub mod test_helpers;
 mod dbus;
 pub mod export;
 pub mod gdk_backend;
+#[cfg(target_os = "linux")]
+pub mod webkit_env;
 pub mod cli;
 pub mod desktop;
 #[cfg(target_os = "linux")]

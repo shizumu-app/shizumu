@@ -8110,7 +8110,7 @@ mod tests {
         use std::sync::Arc;
 
         let fx: serde_json::Value =
-            serde_json::from_str(include_str!("../../scripts/sync/fixtures/novelist.json")).unwrap();
+            serde_json::from_str(include_str!("../tests/fixtures/novelist.json")).unwrap();
         let week = serde_json::json!({ "type": "doc", "content": fx["content"] }).to_string();
         let markers = |s: &str| s.matches(r#""type":"dayMarker""#).count();
         assert_eq!(markers(&week), 7, "the fixture is the week J5 pastes");
