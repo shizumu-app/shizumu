@@ -127,3 +127,35 @@ describe("a pin edited in memory", () => {
     expect(api.updatePinContent.mock.calls[0][1]).toContain("merlin");
   });
 });
+
+// Found on two laptops, 27 Dec: the editor reads its pin once, as it opens.
+// A second pin opened over it (Tab reaches the rows behind the dark layer)
+// kept the first one's words, and closing wrote them into the second pin and
+// its page.
+describe("a pin opened while another is being edited", () => {
+  const board = (id, text) => ({ ...row(""), id, object_type: "board", title: text, source_page_id: `page-${id}`,
+    content: JSON.stringify(docOf({ ...para(text), attrs: { pinId: id } })) });
+  const type = async (word) => {
+    await until(() => document.querySelector(".modal-editor .ProseMirror")?.editor, "a pin editor");
+    const ed = document.querySelector(".modal-editor .ProseMirror").editor;
+    ed.commands.insertContentAt(ed.state.doc.content.size - 1, ` ${word}`);
+    await tick();
+  };
+  const written = () => JSON.stringify([api.updatePinContent.mock.calls, api.savePageContentWithPinRefresh.mock.calls]);
+
+  it("does not take the first one's words", async () => {
+    store.rows = [board("p1", "the lamps"), board("p2", "the winch")];
+    const { target } = render(Memory, { onNavigatePage: vi.fn() });
+    await until(() => [...target.querySelectorAll("button")].some((b) => b.textContent.trim() === "pins"), "the pins tab");
+    [...target.querySelectorAll("button")].find((b) => b.textContent.trim() === "pins").click();
+    await until(() => target.querySelectorAll(".p-title").length === 2, "both rows");
+    const [first, second] = target.querySelectorAll(".p-title");
+    first.click();
+    await type("merlin");
+    second.click();
+    await tick();
+    document.querySelector(".modal-x").click();
+    await until(() => written().includes("merlin"), "the edit to land");
+    expect(api.updatePinContent.mock.calls.map((c) => c[0])).toEqual(["p1"]);
+  });
+});

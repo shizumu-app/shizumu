@@ -199,6 +199,12 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.0.3" date="2026-12-27">
+      <description>
+        <p>A pin keeps its own words. On the laptop, opening another pin while you were editing one could save the first pin with the second one's words. Now nothing opens over a pin you are editing.</p>
+        <p>Deleting a trail leaves its pages and pins in the right place. If the page you had open was on that trail, its pins could end up on no trail, and a page you had just moved to another trail could come off it again. Both now stay where you sent them.</p>
+      </description>
+    </release>
     <release version="1.0.2" date="2026-12-24">
       <description>
         <p>The window opens on linux with nvidia's driver. On some machines with nvidia's own driver the app started and the window stayed blank. It now notices that driver and draws the window a way that works.</p>

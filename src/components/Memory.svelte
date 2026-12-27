@@ -585,7 +585,10 @@
   // this one, and its list excluded "file" — so an image pin opened the
   // plain-text note modal and rendered its own attachment attrs as a wall
   // of raw JSON in a textarea.
+  // Never over an open one: the modal reads its pin once, and another pin in
+  // its place was saved with the first one's words (SharedObjectsPanel too).
   function openPin(pin) {
+    if (pinModalState) return;
     pinModalState = { type: pinModalKind(pin), pinId: pin.id };
   }
 
@@ -1069,8 +1072,8 @@
   />
 {/if}
 
-<!-- Pin modals. Same shape as SharedObjectsPanel: single modal slot, so
-     opening one always replaces the other (no stacked-overlay class). Memory
+<!-- Pin modals. Same shape as SharedObjectsPanel: single modal slot, and
+     nothing opens over an open one. Memory
      isn't an editor host, so cross-page semantics apply: scopeLabel /
      sourceLabel / backlinks come straight from the pin row (or are stubbed
      to safe defaults) and onSave always takes the cross-page write path. -->

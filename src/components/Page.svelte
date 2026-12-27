@@ -686,6 +686,17 @@
     }
   }
 
+  /** The open page's trail was deleted or folded, and its pages and pins are
+   *  already where they go: `movedTo`, or no trail. The page only reads that.
+   *  Choosing a trail for it here (handleLineageChange) would write again and
+   *  take its pins off the parent they were moved up to. */
+  async function handleTrailGone(movedTo) {
+    if (!page) return;
+    page = { ...page, lineage_id: movedTo };
+    await loadPinCount();
+    await loadRailFocuses();
+  }
+
   async function handleLineageChange(lid) {
     if (!page) return;
 
@@ -1443,6 +1454,7 @@
             lineageId={page.lineage_id || null}
             readonly={!isWritable}
             onLineageChange={handleLineageChange}
+            onTrailGone={handleTrailGone}
             compact={compact}
           />
         {/snippet}

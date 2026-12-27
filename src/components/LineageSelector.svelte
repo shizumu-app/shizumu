@@ -42,8 +42,8 @@
     return code;
   }
 
-  /** @type {{ pageId: string, lineageId: string | null, readonly: boolean, onLineageChange: (lineageId: string | null) => void, compact?: boolean }} */
-  let { pageId, lineageId = null, readonly = false, onLineageChange = () => {}, compact = false } = $props();
+  /** @type {{ pageId: string, lineageId: string | null, readonly: boolean, onLineageChange: (lineageId: string | null) => void, onTrailGone?: (movedTo: string | null) => void, compact?: boolean }} */
+  let { pageId, lineageId = null, readonly = false, onLineageChange = () => {}, onTrailGone = () => {}, compact = false } = $props();
 
   let lineages = $state([]);
   let isOpen = $state(false);
@@ -359,7 +359,7 @@
       lineages = await getLineages();
       if (currentLineage?.id === foldingTrail.id) {
         currentLineage = null;
-        onLineageChange(foldTargetId);
+        onTrailGone(foldTargetId);
       }
       console.info(
         `folded — ${result.pages_moved} page(s), ${result.pins_moved} pin(s)`,
@@ -390,6 +390,12 @@
     });
   }
 
+  /** Where a deleted trail's pages may go. Not a continuous trail: it is one
+   *  document, and a page moved in beside it could not be reached. */
+  function pageTargets(lineage) {
+    return lineages.filter((l) => l.id !== lineage?.id && l.mode !== "continuous");
+  }
+
   function startDelete(lineage) {
     closeAllPanels();
     deletingTrail = lineage;
@@ -416,7 +422,7 @@
       lineages = await getLineages();
       if (currentLineage?.id === deletingTrail.id) {
         currentLineage = null;
-        onLineageChange(null);
+        onTrailGone(targetId);
       }
       cancelDelete();
     } catch (err) {
@@ -680,7 +686,7 @@
 
               {#if deleteMode === "move"}
                 <div class="move-target-list">
-                  {#each lineages.filter(l => l.id !== deletingTrail.id) as target (target.id)}
+                  {#each pageTargets(deletingTrail) as target (target.id)}
                     <button
                       class="move-target-option"
                       class:selected={moveTargetId === target.id}
@@ -689,6 +695,9 @@
                       {target.name}
                     </button>
                   {/each}
+                  {#if pageTargets(deletingTrail).length === 0}
+                    <div class="row-error label">no other trail these pages can go to</div>
+                  {/if}
                 </div>
               {/if}
 

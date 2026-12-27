@@ -592,6 +592,8 @@ export function createMockInvoke() {
           content: o.content || null,
           updated_at: o.updated_at || "",
           scope_label: o.lineage_id ? "trail" : "global",
+          lineage_id: o.lineage_id ?? null,
+          source_page_id: o.source_page_id ?? null,
         };
       }
       case "search_pins_for_mention": {

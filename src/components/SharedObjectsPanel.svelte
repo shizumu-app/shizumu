@@ -241,9 +241,10 @@
   // When the parent passes openPinId (e.g., a @pin reference was clicked
   // in the editor), auto-open that pin's modal once pins finish loading.
   // The parent clears its handle via onPinOpened so we don't re-open on
-  // every render.
+  // every render. While another pin is open it waits: this runs again when
+  // that one is closed, and so saved.
   $effect(() => {
-    if (!openPinId || loading) return;
+    if (!openPinId || loading || modal) return;
     const target = [...pinsTrail, ...pinsGlobal, ...pinsReached].find((p) => p.id === openPinId);
     if (!target) {
       reachPin(openPinId);
@@ -736,14 +737,16 @@
     return lin ? lin.name : "(unknown trail)";
   }
 
-  // Open one of the two modal types. Single state, no parallel slots:
-  // setting `modal` to a new object replaces any previous open modal, so
-  // there is no path that produces stacked overlays.
+  // Open one of the two modal types, never over an open one. A modal reads
+  // its pin once, as it opens: another pin put in its place kept the first
+  // one's words and saved them as its own, and Tab reaches the rows behind.
   function openArtifactModal(art) {
+    if (modal) return;
     modal = { type: "artifact", pinId: art.id };
     onPinLocate(art.id);
   }
   function openNoteModal(obj) {
+    if (modal) return;
     modal = { type: "note", pinId: obj.id };
     if (obj.object_type !== "note") onPinLocate(obj.id);
   }
@@ -986,9 +989,9 @@
 </Popover>
 
 <!-- Single modal slot. `modal` is either null, an artifact-typed handle,
-     or a note-typed handle. Setting `modal` to a new value always replaces
-     any previous open modal, so there is no path that yields stacked
-     overlays (the bug class the v0.4 UI audit flagged). -->
+     or a note-typed handle. One at a time: nothing opens until it is
+     closed, so there are no stacked overlays (the bug class the v0.4 UI
+     audit flagged) and no pin saved with another one's words. -->
 {#if modal?.type === "artifact"}
   {@const pin = pinForModal(pinById(modal.pinId), livePinNodes.get(modal.pinId))}
   {#if pin}

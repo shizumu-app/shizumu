@@ -362,9 +362,10 @@ function renderListItem(item, prefix, ctx) {
     .join("\n\n")
     .trimEnd();
   if (!inner) return prefix.trimEnd();
-  // Indent continuation lines by the prefix width so nested content stays
-  // inside the item per CommonMark.
-  const indent = " ".repeat(prefix.length);
+  // Lines under the item are indented by its marker alone ("- ", "10. "), as
+  // CommonMark measures it. A task's box and a reason are words: counting
+  // them put a nested list six in, which every other reader shows as code.
+  const indent = " ".repeat(prefix.match(/^(?:- |\d+\. )/)[0].length);
   const lines = inner.split("\n");
   return prefix + lines[0] + (lines.length > 1 ? "\n" + lines.slice(1).map((l) => indent + l).join("\n") : "");
 }

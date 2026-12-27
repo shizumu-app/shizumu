@@ -346,6 +346,9 @@ pub struct PinRefRow {
     /// The owning trail, so a mention of a pin outside the open page's
     /// trail can load it from there (SharedObjectsPanel `reachPin`).
     pub lineage_id: Option<String>,
+    /// The page the pin is on, which a shizumu://pin link opens. None once
+    /// that page is gone.
+    pub source_page_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

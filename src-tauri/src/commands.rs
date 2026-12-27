@@ -3995,12 +3995,16 @@ pub fn get_pin_for_reference(
     db: State<'_, Db>,
     pin_id: String,
 ) -> Result<Option<PinRefRow>, String> {
+    get_pin_for_reference_inner(&db, pin_id)
+}
+
+pub fn get_pin_for_reference_inner(db: &Db, pin_id: String) -> Result<Option<PinRefRow>, String> {
     let conn = db.lock().map_err(|e| e.to_string())?;
     let row = conn
         .query_row(
             r#"
               SELECT so.id, so.title, so.content, so.updated_at, so.lineage_id,
-                     l.name AS lineage_name
+                     l.name AS lineage_name, so.source_page_id
               FROM shared_objects so
               LEFT JOIN lineages l ON l.id = so.lineage_id
               WHERE so.id = ?1
@@ -4015,6 +4019,7 @@ pub fn get_pin_for_reference(
                     scope_label: row.get::<_, Option<String>>(5)?
                         .unwrap_or_else(|| "global".to_string()),
                     lineage_id: row.get::<_, Option<String>>(4)?,
+                    source_page_id: row.get::<_, Option<String>>(6)?,
                 })
             },
         )
@@ -4053,7 +4058,7 @@ pub fn search_pins_for_mention(
                   WHERE l.parent_id IS NOT NULL
               )
               SELECT so.id, so.title, so.content, so.updated_at,
-                     so.lineage_id, l.name AS lineage_name
+                     so.lineage_id, l.name AS lineage_name, so.source_page_id
               FROM shared_objects so
               LEFT JOIN lineages l ON l.id = so.lineage_id
               WHERE (so.lineage_id IS NULL OR so.lineage_id IN (SELECT id FROM chain))
@@ -4066,7 +4071,7 @@ pub fn search_pins_for_mention(
         None => {
             r#"
               SELECT so.id, so.title, so.content, so.updated_at,
-                     so.lineage_id, l.name AS lineage_name
+                     so.lineage_id, l.name AS lineage_name, so.source_page_id
               FROM shared_objects so
               LEFT JOIN lineages l ON l.id = so.lineage_id
               WHERE so.status != 'orphaned'
@@ -4089,6 +4094,7 @@ pub fn search_pins_for_mention(
                     scope_label: row.get::<_, Option<String>>(5)?
                         .unwrap_or_else(|| "global".to_string()),
                     lineage_id: row.get::<_, Option<String>>(4)?,
+                    source_page_id: row.get::<_, Option<String>>(6)?,
                 })
             })
             .map_err(|e| e.to_string())?
@@ -4104,6 +4110,7 @@ pub fn search_pins_for_mention(
                     scope_label: row.get::<_, Option<String>>(5)?
                         .unwrap_or_else(|| "global".to_string()),
                     lineage_id: row.get::<_, Option<String>>(4)?,
+                    source_page_id: row.get::<_, Option<String>>(6)?,
                 })
             })
             .map_err(|e| e.to_string())?
@@ -7893,6 +7900,32 @@ mod tests {
     /// the mention for the pin: saving the page that mentioned it rewrote
     /// the pin's content with the mention node and moved the pin to that
     /// page (found by scripts/desktop/scenarios/mentions-backlinks.mjs).
+    /// A shizumu://pin link opens the pin's page, and this row is all the
+    /// link has to find it by. It held no page from 0.8.3 on, so every pin's
+    /// link said the page was gone (found on a laptop, 2026-12-27; the app's
+    /// own tests answered from a made-up row that had one).
+    #[test]
+    fn a_pin_looked_up_by_its_id_says_which_page_it_is_on() {
+        let db = test_db();
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO pages (id, date, page_number, content_json, created_at, updated_at)
+                 VALUES ('harbour', '2026-12-27', 1, '{}', 'now', 'now')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO shared_objects (id, source_page_id, object_type, content, status, position, created_at, updated_at)
+                 VALUES ('lamp', 'harbour', 'note', 'the lamp by the ladder is broken', 'open', 1, 'now', 'now')",
+                [],
+            )
+            .unwrap();
+        }
+        let row = get_pin_for_reference_inner(&db, "lamp".into()).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(&row).unwrap()["source_page_id"], "harbour");
+    }
+
     #[test]
     fn mentioning_a_pin_on_another_page_leaves_the_pin_alone() {
         let db = test_db();

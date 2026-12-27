@@ -14,6 +14,7 @@
 // edit landed (pin-edit-route.js names the order).
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { tick } from "svelte";
+import { fromStore, writable } from "svelte/store";
 import { render, cleanupAll } from "../../lib/ui/test-helper.js";
 
 const store = vi.hoisted(() => ({ rows: [], page: '{"type":"doc","content":[]}' }));
@@ -236,5 +237,52 @@ describe("an edit to a pin reaches the node that is the pin", () => {
     expect(saved.content[0].attrs.pinId).toBe("p1");
     expect(JSON.stringify(saved.content[0])).toContain("merlin");
     expect(api.updatePinContent).not.toHaveBeenCalled();
+  });
+});
+
+// Found on two laptops, 27 Dec: the editor reads its pin once, as it opens.
+// A second pin opened over it (Tab reaches the rows behind the dark layer)
+// kept the first one's words, and closing wrote them into the second pin and
+// its page.
+describe("a pin opened while another is being edited", () => {
+  const board = (id, text) => ({ ...pinRow(para(text)), id, object_type: "board", title: text, source_page_id: `page-${id}`,
+    content: JSON.stringify(docOf({ ...para(text), attrs: { pinId: id } })) });
+  const type = async (word) => {
+    await until(() => document.querySelector(".modal-editor .ProseMirror")?.editor, "a pin editor");
+    const ed = document.querySelector(".modal-editor .ProseMirror").editor;
+    ed.commands.insertContentAt(ed.state.doc.content.size - 1, ` ${word}`);
+    await tick();
+  };
+  const written = () => JSON.stringify([api.updatePinContent.mock.calls, api.savePageContentWithPinRefresh.mock.calls]);
+
+  it("does not take the first one's words", async () => {
+    store.rows = [board("p1", "the lamps"), board("p2", "the winch")];
+    const { target } = render(SharedObjectsPanel, { pageId: "elsewhere", onClose: () => {} });
+    await until(() => target.querySelectorAll(".p-title").length === 2, "both rows");
+    const [first, second] = target.querySelectorAll(".p-title");
+    first.click();
+    await type("merlin");
+    second.click();
+    await tick();
+    document.querySelector(".modal-x").click();
+    await until(() => written().includes("merlin"), "the edit to land");
+    expect(api.updatePinContent.mock.calls.map((c) => c[0])).toEqual(["p1"]);
+    expect(written()).not.toContain("the winch");
+  });
+
+  it("asked for by a mention, waits for the first to be closed", async () => {
+    store.rows = [board("p1", "the lamps"), board("p2", "the winch")];
+    const asked = writable(null);
+    const live = fromStore(asked);
+    const { target } = render(SharedObjectsPanel, { pageId: "elsewhere", onClose: () => {}, get openPinId() { return live.current; }, onPinOpened: () => asked.set(null) });
+    await until(() => target.querySelectorAll(".p-title").length === 2, "both rows");
+    target.querySelector(".p-title").click();
+    await type("merlin");
+    asked.set("p2");
+    await tick();
+    expect(document.querySelector(".modal-editor").textContent).toContain("the lamps");
+    document.querySelector(".modal-x").click();
+    await until(() => document.querySelector(".modal-editor")?.textContent.includes("the winch"), "the second pin");
+    expect(api.updatePinContent.mock.calls.map((c) => c[0])).toEqual(["p1"]);
   });
 });

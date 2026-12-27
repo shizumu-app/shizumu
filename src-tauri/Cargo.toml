@@ -1,6 +1,6 @@
 [package]
 name = "shizumu"
-version = "1.0.2"
+version = "1.0.3"
 description = "write to think. pin what matters. the rest sinks."
 authors = []
 license = "Apache-2.0"

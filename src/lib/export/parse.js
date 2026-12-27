@@ -410,6 +410,42 @@ function isBlockStart(line) {
   );
 }
 
+/** The first line from `i` on that is not empty; the end when there is none. */
+function nextWritten(lines, i) {
+  while (i < lines.length && lines[i].trim() === "") i++;
+  return i;
+}
+
+/** How far in a line starts; a tab counts as four, as other apps write it. */
+function indentOf(line) {
+  let width = 0;
+  for (const ch of line) {
+    if (ch === " ") width++;
+    else if (ch === "\t") width += 4;
+    else break;
+  }
+  return width;
+}
+
+/**
+ * How much of the indent under an item is the item's own. A nested list says
+ * so itself: two, four or a tab, by the app that wrote it. Other lines are in
+ * by the marker, or, in a file shizumu wrote before 1.0.3, by the box as well.
+ */
+function nestedWidth(first, under, prefixLen) {
+  const indent = indentOf(first);
+  if (indent < under) return under;
+  if (isListLine(first.trimStart())) return indent;
+  return indent >= prefixLen ? prefixLen : under;
+}
+
+/** The line without up to `width` of its indent. */
+function unindent(line, width) {
+  let at = 0;
+  for (let gone = 0; gone < width && (line[at] === " " || line[at] === "\t"); at++) gone += line[at] === "\t" ? 4 : 1;
+  return line.slice(at);
+}
+
 function isListLine(line) {
   return /^(?:- \[[ xX]\] |- |\* |\d+\. )/.test(line);
 }
@@ -454,12 +490,14 @@ function parseList_(lines, start) {
       marker = "ordered";
       prefixLen = m[0].length;
     }
-    const indent = " ".repeat(prefixLen);
     const buf = [line.slice(prefixLen)];
     i++;
-    // Collect continuation lines indented by prefixLen.
-    while (i < lines.length && lines[i].startsWith(indent) && !isListLine(lines[i])) {
-      buf.push(lines[i].slice(prefixLen));
+    // What is under the item is indented past its marker ("- ", not the box
+    // after it); an empty line belongs to it when such a line follows.
+    const under = marker === "ordered" ? prefixLen : 2;
+    const width = nestedWidth(lines[nextWritten(lines, i)] ?? "", under, prefixLen);
+    while (i < lines.length && indentOf(lines[nextWritten(lines, i)] ?? "") >= under) {
+      buf.push(unindent(lines[i], width));
       i++;
     }
     const innerDoc = parseBody(buf.join("\n"));
