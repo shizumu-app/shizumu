@@ -266,3 +266,38 @@ describe("pinToNodes — the bare board node shape refresh_pin_caches writes", (
     expect(nodes[0].attrs.blockTitle).toBe("slot title");
   });
 });
+
+// Pinning names a line by its own words (quickPinTitle), and the name came
+// along as a bold line above the same words: every carried line was on the
+// new page twice (27 Dec, two laptops; 1.0.3 does it too).
+describe("a pin whose name is only its own words", () => {
+  const line = (text) => ({ type: "paragraph", content: [{ type: "text", text }] });
+  const pinned = (title, ...nodes) => pinToNodes({ object_type: "note", title, content: JSON.stringify({ type: "doc", content: nodes }) });
+  const words = (nodes) => nodes.map((n) => (n.content || []).map((c) => c.text).join(""));
+
+  it("lands once", () => {
+    expect(pinned("prick out the lettuce", line("prick out the lettuce"))).toEqual([line("prick out the lettuce")]);
+    expect(pinned("prick out  the lettuce ", line("prick out the  lettuce"))).toHaveLength(1);
+  });
+
+  it("lands once when the name is the line cut short, with or without the dots", () => {
+    const long = "prick out the lettuce on the first mild day, not before the tenth, and water it in with the rose on";
+    expect(pinned(long.slice(0, 60).trim(), line(long))).toEqual([line(long)]);
+    expect(pinned(long.slice(0, 40) + "…", line(long))).toEqual([line(long)]);
+  });
+
+  it("lands once when it holds several lines and is named by the first", () => {
+    expect(words(pinned("two trays", line("two trays"), line("under glass")))).toEqual(["two trays", "under glass"]);
+  });
+
+  it("a file named by its filename gets no line above it", () => {
+    const file = { type: "attachment", attrs: { filename: "seed order.pdf" } };
+    expect(pinned("seed order.pdf", file)).toEqual([file]);
+    expect(words(pinned("what we ordered", file))[0]).toBe("what we ordered");
+  });
+
+  it("a name the writer gave still lands, even one the line happens to start with", () => {
+    expect(words(pinned("the lettuce rule", line("not before the tenth")))).toEqual(["the lettuce rule", "not before the tenth"]);
+    expect(words(pinned("water", line("water the frames every evening")))).toEqual(["water", "water the frames every evening"]);
+  });
+});

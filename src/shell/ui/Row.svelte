@@ -28,12 +28,14 @@
   insert sheet, the block sheet, turn into. A tap on a button moves focus
   to it, which blurs the editor, which drops the soft keyboard; the third
   device pass found that as "click on a block from insert, the keyboard
-  disappears, then we need to click again". Cancelling pointerdown is
-  ToolbarButton's answer to the same blur (its header): focus never moves.
+  disappears, then we need to click again". Focus moves on
+  mousedown, so that is what the row cancels. Not pointerdown, which is
+  ToolbarButton's answer (it acts on the press itself): with that
+  cancelled, a tap in Safari's engine never sent the click at all.
   Unlike ToolbarButton the row still ACTS on click, because a row lives in
   a scrolling list and a press that turns into a scroll must not run
-  anything; cancelling pointerdown suppresses the focus change and the
-  compatibility mouse events, not the scroll and not the click. Off by
+  anything; cancelling mousedown stops the focus change, not the scroll
+  and not the click. Off by
   default: a row in settings has no editor to keep.
 
   `detail` is an optional second line under the label, in the interface
@@ -99,7 +101,7 @@
     data-kind={shape}
     data-tone={tone}
     data-destructive={destructive ? "true" : null}
-    onpointerdown={holdFocus}
+    onmousedown={holdFocus}
     onclick={onSelect}
   >
     {@render text()}

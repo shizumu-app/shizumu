@@ -5513,7 +5513,7 @@ describe("ShellApp — the header's sheets", () => {
 
     const create = [...target.querySelectorAll('[data-sheet="trail"] .shell-row')]
       .find((r) => r.textContent.includes("start the trail"));
-    const down = new PointerEvent("pointerdown", { bubbles: true, cancelable: true });
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     create.dispatchEvent(down);
     expect(down.defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(field);

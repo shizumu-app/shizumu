@@ -124,10 +124,43 @@ function withTitle(nodes, title) {
     return out;
   }
 
+  if (saysItself(nodes, t)) return nodes;
+
   return [
     { type: "paragraph", content: [{ type: "text", text: t, marks: [{ type: "bold" }] }] },
     ...nodes,
   ];
+}
+
+// As long as a name gets when pinning takes it from the words
+// (quickPinTitle's 60, less the spaces a cut can leave at its end).
+const CUT_AT = 57;
+
+/**
+ * Is this name one the app took from the pin itself: its first line, whole
+ * or cut short, or its file's filename? As a line of its own it would say the
+ * same words twice. A short name the line merely starts with is the writer's.
+ */
+function saysItself(nodes, title) {
+  const flat = (s) => s.replace(/\s+/g, " ").trim();
+  const name = flat(title.replace(/…$/, ""));
+  const first = flat(plainText(nodes[0]));
+  if (name === first) return true;
+  const cut = title.endsWith("…") || name.length >= CUT_AT;
+  if (cut && name && first.startsWith(name)) return true;
+  const file = flat(filenameIn(nodes[0]) ?? "");
+  return !!file && (name === file || (cut && file.startsWith(name)));
+}
+
+const plainText = (node) => node?.text ?? (node?.content || []).map(plainText).join("");
+
+function filenameIn(node) {
+  if (node?.type === "attachment") return node.attrs?.filename ?? null;
+  for (const child of node?.content || []) {
+    const found = filenameIn(child);
+    if (found) return found;
+  }
+  return null;
 }
 
 /**

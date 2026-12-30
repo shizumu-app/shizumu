@@ -1,3 +1,4 @@
+import { armTitleFocus } from "./extensions/title-slot.js";
 import { placeMenu } from "./editor/menu-placement.js";
 import { getViewportHeight } from "./keyboard-state.js";
 import { isOutsideTap } from "./editor/outside-tap.js";
@@ -203,8 +204,7 @@ function armPendingTitleFocus(editor) {
     }
   });
   if (pos < 0 || !NODEVIEW_BOARD_TYPES.has(nodeName)) return;
-  if (!editor.storage?.blockTitle) return;
-  editor.storage.blockTitle.pendingFocusPos = pos;
+  armTitleFocus(editor, pos);
 }
 
 export const commandItems = [

@@ -433,14 +433,14 @@ pub fn run() {
                 // Where the writer left it (window-state; saved when still, below).
                 #[cfg(desktop)]
                 {
-                    use tauri_plugin_window_state::{AppHandleExt, StateFlags, WindowExt};
+                    use tauri_plugin_window_state::{StateFlags, WindowExt};
                     let _ = window.restore_state(StateFlags::all());
                     // Saved once the window is still, not only on a clean
                     // exit, so a logout or shutdown keeps where it was left
                     // (desktop::after_quiet; story S127, claims 155-157).
                     let handle = app.handle().clone();
                     let poke = desktop::after_quiet(std::time::Duration::from_millis(750), move || {
-                        let _ = handle.save_window_state(StateFlags::all());
+                        desktop::save_window_place(&handle);
                     });
                     window.on_window_event(move |e| {
                         if matches!(e, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)) {

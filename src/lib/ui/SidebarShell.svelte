@@ -1,7 +1,7 @@
 <!-- src/lib/ui/SidebarShell.svelte -->
 <!--
   SidebarShell — layout shell with optional sidebar (permanent on desktop,
-  drawer on phone/tablet), toolbar slot above the content, and optional
+  drawer on phone/tablet when there is a toolbar to open it from), toolbar slot above the content, and optional
   footer. See docs/superpowers/specs/2026-05-16-ui-ux-refresh-v0.4-design.md
   § "SidebarShell" for the contract.
 -->
@@ -38,7 +38,8 @@
   function updateMobile() {
     if (sidebarMode === "permanent") { isMobile = false; return; }
     if (sidebarMode === "drawer") { isMobile = true; return; }
-    isMobile = isTabletViewport();
+    // A drawer needs the toolbar's button to open it (settings has none).
+    isMobile = !!toolbar && isTabletViewport();
   }
 
   function onResize() { updateMobile(); }
@@ -238,5 +239,10 @@
        one — the same shape every other surface uses, and the reason
        --safe-top exists in exactly one place (global.css). */
     .shell-toolbar { padding-top: max(0.5rem, var(--safe-top)); }
+  }
+
+  /* A menu that stays in a narrow window gives its page the room. */
+  @media (max-width: 600px) {
+    .sidebar-shell:not(.is-mobile) .shell-sidebar { max-width: 7.5rem; }
   }
 </style>

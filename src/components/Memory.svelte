@@ -754,6 +754,8 @@
 
   function handleKeydown(e) {
     if (e.key === "Escape") {
+      // Spent already: an open pin saved and closed, a rename called off.
+      if (e.defaultPrevented) return;
       if (pinModalState) { pinModalState = null; return; }
       if (viewingPage) { viewingPage = null; return; }
       if (filtersPopoverOpen) { filtersPopoverOpen = false; return; }

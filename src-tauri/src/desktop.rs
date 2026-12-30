@@ -87,6 +87,19 @@ pub fn toggle_main_window(app: &AppHandle) {
     let _ = app;
 }
 
+/// Save where the window is, on the main thread. The plugin's save holds a
+/// lock while it asks the main thread about the window, and a window that
+/// moves takes that lock on the main thread: from any other thread the two
+/// can wait for each other for good, and the app freezes.
+#[cfg(desktop)]
+pub fn save_window_place(app: &AppHandle) {
+    use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let _ = handle.save_window_state(StateFlags::all());
+    });
+}
+
 /// Run `f` once things go quiet: every `poke()` (a send on the answered
 /// sender) restarts the wait, and `f` runs when `quiet` passes with none.
 /// The window's place is saved this way (lib.rs): tauri-plugin-window-state
@@ -413,6 +426,30 @@ mod tests {
         // No tray to come back from: the window opens.
         assert!(!login_start_hidden(true, false));
         assert!(!login_start_hidden(false, true));
+    }
+
+    /// tauri-plugin-window-state's save holds its lock while it asks the main
+    /// thread about the window, and the main thread takes that lock whenever
+    /// the window moves. Saved from another thread, the two wait for each
+    /// other for good: the app froze (27 Dec, seen on X11; from 0.8.4 to
+    /// 1.0.3). So one function saves, and it does it on the main thread.
+    #[test]
+    fn the_windows_place_is_saved_on_the_main_thread_only() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let call = concat!(".save_window", "_state(");
+        let mut found = Vec::new();
+        for f in std::fs::read_dir(src).unwrap().flatten() {
+            let text = std::fs::read_to_string(f.path()).unwrap_or_default();
+            for (at, _) in text.match_indices(call) {
+                let before = &text[..at];
+                let own = before.rfind("\npub fn ").map(|p| &before[p..]).unwrap_or("");
+                found.push((
+                    f.file_name().to_string_lossy().into_owned(),
+                    own.starts_with("\npub fn save_window_place(") && own.contains(".run_on_main_thread("),
+                ));
+            }
+        }
+        assert_eq!(found, [("desktop.rs".to_string(), true)]);
     }
 
     #[test]

@@ -81,6 +81,10 @@
     outline: 2px solid var(--warm-accent);
     outline-offset: 2px;
   }
+  /* Wider than its row in a narrow window, its first choice was cut off. */
+  @media (min-width: 481px) and (max-width: 600px) {
+    .seg { flex-wrap: wrap; min-width: 0; }
+  }
   @media (pointer: coarse) {
     .seg-btn {
       min-height: max(calc(var(--touch-target) - 0.25rem), 40px);

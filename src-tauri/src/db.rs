@@ -4,6 +4,25 @@ use std::sync::{Arc, Mutex};
 
 pub type Db = Arc<Mutex<Connection>>;
 
+/// Run `write` as one write to disk, or none of it: everything it did is
+/// undone when it fails, or when the app stops before the end. A savepoint,
+/// so it also fits inside a transaction the caller has open, or another of
+/// these. `err` turns a database error into the caller's own.
+pub fn at_once<T, E>(
+    conn: &Connection,
+    err: impl Fn(rusqlite::Error) -> E,
+    write: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    conn.execute_batch("SAVEPOINT at_once").map_err(&err)?;
+    let done = write().and_then(|v| conn.execute_batch("RELEASE at_once").map(|()| v).map_err(&err));
+    if done.is_err() {
+        // A full disk can make SQLite undo the whole transaction by itself.
+        // Then there is no savepoint left, and nothing left to undo.
+        let _ = conn.execute_batch("ROLLBACK TO at_once; RELEASE at_once");
+    }
+    done
+}
+
 pub fn init_db(app_data_dir: PathBuf, passphrase: Option<&str>) -> Result<Db, String> {
     std::fs::create_dir_all(&app_data_dir).ok();
 

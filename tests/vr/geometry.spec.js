@@ -28,3 +28,47 @@ test.describe("phone layout geometry", () => {
     expect(overlaps, `chip ${JSON.stringify(chip)} over chart ${JSON.stringify(svg)}`).toBe(false);
   });
 });
+
+test.describe("laptop layout geometry", () => {
+  test.beforeEach(() => {
+    test.skip(test.info().project.name !== "win-webview2", "the laptop layout's facts");
+  });
+
+  // On half a screen the "?" lay on the settings gear, and a click on the
+  // gear opened the shortcuts: settings could not be reached with the mouse
+  // (1.0.3 and before).
+  test("the settings gear is clear of the ? at every window width", async ({ page }) => {
+    await page.goto("/?vr=1&theme=cream");
+    const gear = page.locator('.bottom-bar button[aria-label="settings"]');
+    await gear.waitFor();
+    const touching = [];
+    for (const width of [482, 560, 640, 768, 800, 880, 920, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 700 });
+      const g = await gear.boundingBox();
+      const h = await page.locator(".help-toggle").boundingBox();
+      if (g.x + g.width > h.x && g.y + g.height > h.y) touching.push(width);
+    }
+    expect(touching).toEqual([]);
+    await page.setViewportSize({ width: 560, height: 700 });
+    await gear.click({ timeout: 3000 });
+    await expect(page.locator(".settings-row").first()).toBeVisible();
+  });
+
+  test("every choice in settings can be pressed in a narrow window", async ({ page }) => {
+    await page.goto("/?vr=1&theme=cream");
+    await page.setViewportSize({ width: 1100, height: 700 });
+    await page.locator('.bottom-bar button[aria-label="settings"]').click();
+    await page.locator(".seg-btn").first().waitFor();
+    const cut = [];
+    for (const width of [482, 490, 520, 560, 640, 768, 1100]) {
+      await page.setViewportSize({ width, height: 900 });
+      cut.push(...await page.evaluate((w) => {
+        const row = document.querySelector(".settings-row").getBoundingClientRect();
+        return [...document.querySelectorAll(".seg-btn")]
+          .filter((el) => { const r = el.getBoundingClientRect(); return r.left < row.left - 1 || r.right > row.right + 1; })
+          .map((el) => `${w}: ${el.textContent.trim()}`);
+      }, width));
+    }
+    expect(cut).toEqual([]);
+  });
+});

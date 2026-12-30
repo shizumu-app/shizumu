@@ -17,6 +17,15 @@
 import { TextSelection } from "@tiptap/pm/state";
 import { moveBlockAtPos } from "./block-movement.js";
 
+/** Ask the new block at `pos` to take the caret into its title once it is
+ * drawn, remembering what is written in it: see `consumePendingFocus`. */
+export function armTitleFocus(editor, pos) {
+  const storage = editor.extensionStorage?.blockTitle ?? editor.storage?.blockTitle;
+  if (!storage) return;
+  storage.pendingFocusPos = pos;
+  storage.pendingFocusText = editor.state.doc.nodeAt(pos)?.textContent ?? "";
+}
+
 /**
  * bindTitleSlot(opts) — attach title-editing behavior to a <input> title slot.
  *
@@ -94,10 +103,11 @@ export function bindTitleSlot({
   // ---------------------------------------------------------------------------
   // enterEditMode / exitEditMode
   // ---------------------------------------------------------------------------
-  const enterEditMode = (focusEnd = true) => {
+  const enterEditMode = (focusEnd = true, stillWanted = () => true) => {
     editing = true;
     // Input is always editable — no contentEditable toggling.
     requestAnimationFrame(() => {
+      if (!stillWanted()) { editing = false; return; }
       try {
         titleSlot.focus();
         if (focusEnd) {
@@ -387,6 +397,18 @@ export function bindTitleSlot({
     }
   };
 
+  // The title comes some frames after the block. Someone who began to write
+  // in between keeps the caret, or their word would be cut in two. Asked in
+  // the frame that takes the caret, not the one before it: letters land
+  // between the two.
+  const takeCaret = () => {
+    const before = ext.storage.pendingFocusText;
+    enterEditMode(true, () => {
+      const at = posOrNull();
+      return typeof before !== "string" || at === null || view.state.doc.nodeAt(at)?.textContent === before;
+    });
+  };
+
   const consumePendingFocus = () => {
     if (!ext?.storage) return;
     const wantedPos = ext.storage.pendingFocusPos;
@@ -394,7 +416,7 @@ export function bindTitleSlot({
     if (typeof wantedPos === "number" && typeof myPos === "number" && wantedPos === myPos) {
       ext.storage.pendingFocusPos = null;
       requestAnimationFrame(() => {
-        try { enterEditMode(true); } catch {}
+        takeCaret();
       });
       return;
     }
@@ -406,7 +428,7 @@ export function bindTitleSlot({
       const retryMine = posOrNull();
       if (typeof retryWanted === "number" && typeof retryMine === "number" && retryWanted === retryMine) {
         ext.storage.pendingFocusPos = null;
-        try { enterEditMode(true); } catch {}
+        takeCaret();
       }
     });
   };

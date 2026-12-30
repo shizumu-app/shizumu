@@ -2082,6 +2082,7 @@
     if (!pinContent) return;
     const positions = pinNodePositions;
     pinNodePositions = [];
+    if (!isCoarsePointer()) core?.leaveSelection();
     await core?.confirmPin({
       title,
       category: pinCategory,

@@ -3,6 +3,12 @@ import { tick } from "svelte";
 import { render, cleanupAll } from "./test-helper.js";
 import SidebarShell from "./SidebarShell.svelte";
 
+// Half a screen: 481 to 768px wide.
+vi.mock("../responsive.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  isTabletViewport: () => true,
+}));
+
 // Minimal Svelte 5 snippet stand-in for text content in tests.
 function snippetText(text) {
   return ($$anchor) => {
@@ -32,6 +38,17 @@ describe("SidebarShell", () => {
     });
     const toolbar = target.querySelector(".shell-toolbar");
     expect(toolbar?.textContent).toContain("toolbar-content");
+  });
+
+  // Settings has no toolbar, so no button to open a drawer with: between 481
+  // and 768px its menu was gone, and lock, sync and the rest out of reach.
+  it("hides the sidebar in a drawer only where there is a button to open it", async () => {
+    const { target: bare } = render(SidebarShell, { sidebar: snippetText("menu"), children: snippetText("main") });
+    const { target: barred } = render(SidebarShell, { sidebar: snippetText("menu"), toolbar: snippetText("bar"), children: snippetText("main") });
+    await tick();
+    expect(bare.querySelector(".sidebar-shell").classList.contains("is-mobile")).toBe(false);
+    expect(barred.querySelector(".sidebar-shell").classList.contains("is-mobile")).toBe(true);
+    expect(barred.querySelector(".shell-hamburger")).toBeTruthy();
   });
 
   it("sets --sidebar-density CSS var to 1 in standard density", () => {

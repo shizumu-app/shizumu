@@ -486,66 +486,72 @@ fn apply_remote_op(
         raw_hlc_ts
     };
 
-    conn.execute(
-        "INSERT OR IGNORE INTO op_log (
-             op_id, op_kind, doc_id, doc_id_ct, stream_id,
-             payload_blob, ciphertext,
-             hlc_ts, device_id, state, user_seq,
-             applied_at, created_at
-         ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)",
-        params![
-            op_id,
-            op.op_kind,
-            doc_id_ct_bytes,
-            op.stream_id,
-            plaintext,
-            ciphertext,
-            hlc_ts,
-            op.device_id,
-            op.user_seq,
-            now_ms,
-            op.created_at,
-        ],
-    )?;
+    // Logged, merged and marked in one write. An op in the log with nothing
+    // merged and no error looks finished, and the next pull skips it as a
+    // duplicate: the app stopping in between would lose its words. A merge
+    // that fails is not an error here, so its row still parks.
+    crate::db::at_once(conn, |e| e, || {
+        conn.execute(
+            "INSERT OR IGNORE INTO op_log (
+                 op_id, op_kind, doc_id, doc_id_ct, stream_id,
+                 payload_blob, ciphertext,
+                 hlc_ts, device_id, state, user_seq,
+                 applied_at, created_at
+             ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)",
+            params![
+                op_id,
+                op.op_kind,
+                doc_id_ct_bytes,
+                op.stream_id,
+                plaintext,
+                ciphertext,
+                hlc_ts,
+                op.device_id,
+                op.user_seq,
+                now_ms,
+                op.created_at,
+            ],
+        )?;
 
-    // Fold the decrypted payload into the local domain tables. A
-    // hard failure (Err or SkippedMalformed) is recorded in
-    // op_log.merge_error so replay_failed_merges can retry; benign
-    // outcomes (Applied / SkippedStaleHlc / SkippedUnknownKind /
-    // SkippedUnknownOp) clear any prior error and let the cursor
-    // advance.
-    use crate::sync::merge::MergeOutcome;
-    let (merge_ok, err_text): (bool, Option<String>) =
-        match crate::sync::merge::apply(conn, &op.op_kind, plaintext) {
-            Ok(MergeOutcome::Applied)
-            | Ok(MergeOutcome::SkippedStaleHlc)
-            | Ok(MergeOutcome::SkippedUnknownKind)
-            | Ok(MergeOutcome::SkippedUnknownOp) => (true, None),
-            Ok(MergeOutcome::SkippedMalformed) => {
-                let msg = format!(
-                    "skipped_malformed (op_kind={}, user_seq={})",
-                    op.op_kind, op.user_seq
-                );
-                log::warn!("pull: merge {msg}");
-                (false, Some(msg))
-            }
-            Err(e) => {
-                let msg = format!(
-                    "merge error (op_kind={}, user_seq={}): {e}",
-                    op.op_kind, op.user_seq, e = e
-                );
-                log::warn!("pull: {msg}");
-                (false, Some(msg))
-            }
-        };
-    // Stamp / clear merge_error on the row we just inserted. A
-    // subsequent successful replay will clear it; a subsequent failure
-    // will overwrite with the new message.
-    conn.execute(
-        "UPDATE op_log SET merge_error = ? WHERE op_id = ?",
-        params![err_text, op_id],
-    )?;
-    Ok(merge_ok)
+        // Fold the decrypted payload into the local domain tables. A
+        // hard failure (Err or SkippedMalformed) is recorded in
+        // op_log.merge_error so replay_failed_merges can retry; benign
+        // outcomes (Applied / SkippedStaleHlc / SkippedUnknownKind /
+        // SkippedUnknownOp) clear any prior error and let the cursor
+        // advance.
+        use crate::sync::merge::MergeOutcome;
+        let (merge_ok, err_text): (bool, Option<String>) =
+            match crate::sync::merge::apply(conn, &op.op_kind, plaintext) {
+                Ok(MergeOutcome::Applied)
+                | Ok(MergeOutcome::SkippedStaleHlc)
+                | Ok(MergeOutcome::SkippedUnknownKind)
+                | Ok(MergeOutcome::SkippedUnknownOp) => (true, None),
+                Ok(MergeOutcome::SkippedMalformed) => {
+                    let msg = format!(
+                        "skipped_malformed (op_kind={}, user_seq={})",
+                        op.op_kind, op.user_seq
+                    );
+                    log::warn!("pull: merge {msg}");
+                    (false, Some(msg))
+                }
+                Err(e) => {
+                    let msg = format!(
+                        "merge error (op_kind={}, user_seq={}): {e}",
+                        op.op_kind, op.user_seq, e = e
+                    );
+                    log::warn!("pull: {msg}");
+                    (false, Some(msg))
+                }
+            };
+        // Stamp / clear merge_error on the row we just inserted. A
+        // subsequent successful replay will clear it; a subsequent failure
+        // will overwrite with the new message.
+        conn.execute(
+            "UPDATE op_log SET merge_error = ? WHERE op_id = ?",
+            params![err_text, op_id],
+        )?;
+        Ok(merge_ok)
+    })
 }
 
 /// Retry every op_log row that previously failed merge. Called at
@@ -592,6 +598,78 @@ pub fn replay_failed_merges(conn: &Connection) -> Result<usize, String> {
         }
     }
     Ok(recovered)
+}
+
+#[cfg(test)]
+mod one_write_tests {
+    use super::*;
+    use crate::test_helpers::test_db;
+
+    fn words(conn: &Connection) -> String {
+        conn.query_row("SELECT content_json FROM pages WHERE id = 'p'", [], |r| r.get(0)).unwrap()
+    }
+
+    fn receive(conn: &Connection) -> rusqlite::Result<bool> {
+        let plain = serde_json::json!({"op":"save_page_content","page_id":"p","hlc_ts":20,
+            "fields":{"content_json":r#"{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"from the phone"}]}]}"#}})
+        .to_string();
+        let op = RemoteOp {
+            user_seq: 7,
+            op_kind: "page_blob".into(),
+            stream_id: 1,
+            blob_hash: "h".into(),
+            device_id: "phone".into(),
+            created_at: 0,
+            blob_size: 0,
+            doc_id_ct: String::new(),
+            epoch: 0,
+        };
+        apply_remote_op(conn, &op, "op-7", b"sealed", plain.as_bytes())
+    }
+
+    fn page(conn: &Connection) {
+        conn.execute(
+            "INSERT INTO pages (id, date, page_number, content_json, created_at, updated_at, hlc_content)
+             VALUES ('p','2026-12-27',1,'{\"type\":\"doc\",\"content\":[]}','t','t',10)",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// The app can stop anywhere between "received" and "on the page". An op
+    /// left in the log with nothing merged and no error looks finished: the
+    /// next pull skips it as a duplicate. The failing last write stands in
+    /// for the stop.
+    #[test]
+    fn an_op_is_in_the_log_only_once_it_was_merged() {
+        let db = test_db();
+        let conn = db.lock().unwrap();
+        page(&conn);
+        let before = words(&conn);
+        conn.execute_batch("CREATE TRIGGER stop BEFORE UPDATE OF merge_error ON op_log BEGIN SELECT RAISE(ABORT, 'stopped'); END;").unwrap();
+        assert!(receive(&conn).is_err());
+        let logged: i64 = conn.query_row("SELECT COUNT(*) FROM op_log", [], |r| r.get(0)).unwrap();
+        assert_eq!(logged, 0, "the next pull must not take it for a duplicate");
+        assert_eq!(words(&conn), before);
+        conn.execute_batch("DROP TRIGGER stop;").unwrap();
+        assert!(receive(&conn).unwrap());
+        assert!(words(&conn).contains("from the phone"));
+    }
+
+    /// A merge that fails still leaves its op parked, and the retry lands it.
+    #[test]
+    fn a_failed_merge_is_parked_and_its_words_land_on_the_retry() {
+        let db = test_db();
+        let conn = db.lock().unwrap();
+        page(&conn);
+        conn.execute_batch("CREATE TRIGGER full BEFORE UPDATE OF content_json ON pages BEGIN SELECT RAISE(ABORT, 'disk full'); END;").unwrap();
+        assert!(!receive(&conn).unwrap());
+        let parked: i64 = conn.query_row("SELECT COUNT(*) FROM op_log WHERE merge_error IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(parked, 1);
+        conn.execute_batch("DROP TRIGGER full;").unwrap();
+        assert_eq!(replay_failed_merges(&conn).unwrap(), 1);
+        assert!(words(&conn).contains("from the phone"));
+    }
 }
 
 #[cfg(test)]

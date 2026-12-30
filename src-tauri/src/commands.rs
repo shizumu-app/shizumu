@@ -4937,7 +4937,7 @@ pub fn cleanup_empty_day_markers(db: State<'_, Db>) -> Result<i64, String> {
 /// or a TipTap doc with no text content (after whitespace trim) AND no
 /// standalone media node (image, attachment) — a page holding only a
 /// dropped-in photo is real content, even before the user types anything
-/// next to it. See contains_media_node: extract_text_from_tiptap alone
+/// next to it. See has_writing: extract_text_from_tiptap alone
 /// can't see these, since they're atom nodes with no "text" field.
 /// Is this page GC garbage — i.e. may a `cleanup_orphan_page` tombstone
 /// delete it?
@@ -5005,35 +5005,22 @@ pub(crate) fn is_page_empty(content_json: &Option<String>) -> bool {
             if has_text {
                 false
             } else {
-                !contains_media_node(&v)
+                !has_writing(&v)
             }
         }
         Err(_) => true,
     }
 }
 
-/// True if the doc contains a localImage or attachment node anywhere.
-/// Without this check, a page whose only content is a dropped-in image
-/// (no typed text yet) reads as empty via extract_text_from_tiptap alone,
-/// and cleanup_orphan_pages deletes it outright the next time it runs —
-/// which includes every app launch, same-day or not.
-fn contains_media_node(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::Object(map) => {
-            if let Some(t) = map.get("type").and_then(|v| v.as_str()) {
-                if t == "localImage" || t == "attachment" {
-                    return true;
-                }
-            }
-            if let Some(content) = map.get("content").and_then(|v| v.as_array()) {
-                if content.iter().any(contains_media_node) {
-                    return true;
-                }
-            }
-            false
-        }
-        serde_json::Value::Array(arr) => arr.iter().any(contains_media_node),
-        _ => false,
+/// Is something written here: words, or what a line can hold besides them.
+/// src/lib/has-writing.js is the page's copy of the rule. A page with only a
+/// picture, a chart or a pointer on it has no text, and
+/// cleanup_orphan_pages deletes an empty page at every launch.
+fn has_writing(node: &serde_json::Value) -> bool {
+    match node.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+        "text" => node.get("text").and_then(|t| t.as_str()).is_some_and(|t| !t.trim().is_empty()),
+        "blockRef" | "pageRef" | "pinRef" | "dateChip" | "timeStamp" | "attachment" | "localImage" | "chart" => true,
+        _ => node.get("content").and_then(|c| c.as_array()).is_some_and(|kids| kids.iter().any(has_writing)),
     }
 }
 
@@ -8347,6 +8334,22 @@ mod tests {
             !is_page_empty(&Some(doc_with_image_only())),
             "a page holding only an image must not be classified as empty"
         );
+    }
+
+    /// What a line can hold besides words is writing too (has-writing.js): a
+    /// page with only a chart or a pointer on it was cleaned away at launch.
+    #[test]
+    fn a_page_holding_only_a_chart_or_a_pointer_is_not_empty() {
+        for held in [
+            serde_json::json!({ "type": "chart", "attrs": { "source": "flowchart TD\n a --> b" } }),
+            serde_json::json!({ "type": "paragraph", "content": [{ "type": "pinRef", "attrs": { "pinId": "p", "labelSnapshot": "the letter" } }] }),
+            serde_json::json!({ "type": "paragraph", "content": [{ "type": "dateChip", "attrs": { "date": "2026-12-29" } }] }),
+        ] {
+            let doc = serde_json::json!({ "type": "doc", "content": [held] }).to_string();
+            assert!(!is_page_empty(&Some(doc.clone())), "{doc}");
+        }
+        let blank = r#"{"type":"doc","content":[{"type":"dayMarker","attrs":{"date":"2026-12-29"}},{"type":"paragraph"}]}"#;
+        assert!(is_page_empty(&Some(blank.into())), "a day marker and an empty line are nobody's writing");
     }
 
     #[test]

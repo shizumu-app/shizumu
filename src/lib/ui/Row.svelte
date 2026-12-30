@@ -85,18 +85,30 @@
     padding-top: 0.0625rem;
   }
 
+  /* Half a screen wide: a control with no room beside its words goes under
+     them. It lay over them. */
+  @media (max-width: 768px) {
+    .settings-row { flex-wrap: wrap; }
+    .label-col { flex: 1 1 9rem; }
+    .trailing { flex: 0 1 auto; margin-left: auto; max-width: 100%; }
+  }
+
   /* Phone: stack label above trailing if both are present. Drops the
      nowrap on the label so multi-word settings don't get cropped. */
   @media (max-width: 480px), (orientation: landscape) and (max-height: 480px) {
     .settings-row {
       flex-direction: column;
+      flex-wrap: nowrap;
       align-items: stretch;
       gap: 0.375rem;
     }
     .label {
       white-space: normal;
     }
+    .label-col { flex: 0 1 auto; }
     .trailing {
+      flex: 1 1 auto;
+      margin-left: 0;
       justify-content: flex-start;
     }
   }

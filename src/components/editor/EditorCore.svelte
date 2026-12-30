@@ -216,9 +216,12 @@
   const locked = () => readonly || guarded;
   const lockedNote = () => (guarded ? NEWER_VERSION_LINE : READONLY_DROP_NOTE);
 
+  /** The copy last sent for each page. */
+  const lastSent = new Map();
   function sendSave(targetPageId, json, yjsBytes) {
     // A page this build cannot hold is never written: see `guarded`.
     if (guarded) return Promise.resolve(null);
+    lastSent.set(targetPageId, json);
     const lineage = trailLineageId;
     const send = isTrailMode && lineage
       // saveTrailContent doesn't accept yjsState yet — continuous trails go
@@ -227,6 +230,16 @@
       ? () => saveTrailContent(lineage, targetPageId, json)
       : () => savePageContent(targetPageId, json, yjsBytes);
     return writes.run(send);
+  }
+  /** For words no longer on the screen: nothing else would send them again.
+   *  Given up once a later copy of their page has been sent. */
+  function sendUntilStored(targetPageId, json, yjsBytes) {
+    sendSave(targetPageId, json, yjsBytes).then(saveSucceeded, (err) => {
+      if (isGonePageError(err)) return;
+      setTimeout(() => {
+        if (lastSent.get(targetPageId) === json) sendUntilStored(targetPageId, json, yjsBytes);
+      }, retryDelayMs(saveFailed(err)));
+    });
   }
   // Y.Doc handle when this editor is bound to a CRDT. Null for
   // discrete-trail pages and any session with `enable_yjs` off.
@@ -740,13 +753,16 @@
 
   // Watch for page changes — reload content when pageId changes
   let prevPageId = $state(null);
+  // The page the words on the screen belong to. While another is being
+  // opened (the save of this one on its way) it is still this one, where
+  // `pageId` is the other already.
+  let heldPageId = null;
   $effect(() => {
     if (editor && pageId && pageId !== prevPageId) {
       // Save cursor position for old page
-      if (prevPageId && editor) {
-        cursorMemory.set(prevPageId, editor.state.selection.anchor);
-      }
-      const oldPageId = prevPageId;
+      const oldPageId = heldPageId;
+      if (oldPageId) cursorMemory.set(oldPageId, editor.state.selection.anchor);
+      const opening = pageId;
       prevPageId = pageId;
 
       // Flush save for old page BEFORE loading new content. The save is
@@ -766,15 +782,24 @@
             saveTimer = null;
           }
           try {
-            pruneAllEmptyHeadings(editor, { preserveCursor: false });
-            const json = JSON.stringify(editor.getJSON());
-            const yjsBytes = yjsDoc ? encodeState(yjsDoc) : null;
-            // Untouched since it was loaded, pulled or saved: saving it again
-            // stamps an older copy with a newer clock, and on 2026-10-19 that
-            // emptied a page the phone had just written on both devices (its
-            // body had not arrived when the laptop opened and left it).
-            if (!isEchoOfPull({ json, pulled: pulledJson })) {
+            // Twice when words came while it was on its way: the page stays
+            // on the screen, and takes writing, until the save has landed.
+            // The second is not waited for, or somebody who goes on typing
+            // would be kept on the page they left.
+            let sent = null;
+            while (!editor.isDestroyed) {
+              pruneAllEmptyHeadings(editor, { preserveCursor: false });
+              const json = JSON.stringify(editor.getJSON());
+              if (json === sent) break;
+              const yjsBytes = yjsDoc ? encodeState(yjsDoc) : null;
+              // Untouched since it was loaded, pulled or saved: saving it again
+              // stamps an older copy with a newer clock, and on 2026-10-19 that
+              // emptied a page the phone had just written on both devices (its
+              // body had not arrived when the laptop opened and left it).
+              if (isEchoOfPull({ json, pulled: pulledJson })) break;
+              if (sent !== null) { sendUntilStored(oldPageId, json, yjsBytes); break; }
               await sendSave(oldPageId, json, yjsBytes);
+              sent = json;
             }
           } catch (err) {
             // A page deleted on the other device while this one held it is
@@ -782,6 +807,9 @@
             if (isGonePageError(err)) console.warn("left a page that is gone:", err);
             else saveFailed(err);
           }
+          // Closed, or another page asked for, meanwhile: that one loads.
+          if (editor.isDestroyed || prevPageId !== opening) return;
+          if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
         }
 
         // Migrated, as on mount: this path used to hand the stored copy to
@@ -801,6 +829,7 @@
         // above schedules a save, and a save of exactly this copy is an echo.
         pulledJson = JSON.stringify(editor.getJSON());
         editor.setEditable(!locked());
+        heldPageId = pageId;
         // Cursor placement priority:
         //   1. Continuous trails always land at end of doc (fresh writing position).
         //   2. Otherwise restore the saved cursor for this page if we've visited before.
@@ -882,7 +911,7 @@
       // snapshot. The backend persists both: yjs_state is source-of-truth for
       // sync, content_json keeps FTS warm.
       const yjsBytes = yjsDoc ? encodeState(yjsDoc) : null;
-      await sendSave(pageId, json, yjsBytes);
+      await sendSave(heldPageId ?? pageId, json, yjsBytes);
       pulledJson = json;
       saveSucceeded();
     } catch (err) {
@@ -892,7 +921,9 @@
       if (!saveTimer && editor && !editor.isDestroyed) {
         saveTimer = setTimeout(() => { flushSave(); }, retryDelayMs(attempts));
       }
+      return false;
     }
+    return true;
   }
 
   // Run the save the debounce is holding, now, and wait for it; nothing
@@ -900,8 +931,13 @@
   // across the split: a pin edit that writes this page's STORED copy lets
   // the pending save land first, so it cannot write over that copy a
   // moment later (pin-edit-route.js, beforeSourceWrite).
+  // False when the words on screen are not stored: a failed save is waiting
+  // to be tried again.
   export async function flushPendingSave() {
-    if (saveTimer) await flushSave();
+    if (saveTimer) return (await flushSave()) !== false;
+    // The timer may have fired already: wait for the save it sent.
+    await writes.run(() => {});
+    return !saveTimer;
   }
 
   function debouncedSave(_ed) {
@@ -934,18 +970,28 @@
     "codeBlock", "attachment", "horizontalRule", "listItem",
   ]);
 
+  /** A file is stored in its own time, and the page may be left or closed to
+   *  writing meanwhile: it goes on the page it was given to or on none. */
+  function leftBefore(pageAsked, filename) {
+    if (pageId === pageAsked && !locked()) return false;
+    onNotice(`couldn't attach ${filename}: its page was left before it was stored`);
+    return true;
+  }
+  /** Where a drop asked for, on a page that may be shorter by now. */
+  const dropPos = (pos) => Math.min(pos ?? editor.state.selection.from, editor.state.doc.content.size);
+
   /** Store each dropped file and put its block in, in order, from the drop
    *  point (or the caret). One failure is said and the rest still land. */
   async function insertDroppedFiles(items, at) {
     if (!editor) return;
+    const asked = pageId;
     let pos = at;
     for (const item of items) {
       try {
         const buf = await item.file.arrayBuffer();
         const att = await attachmentAddBytes(new Uint8Array(buf), item.filename, item.file.type || null);
-        if (!editor || editor.isDestroyed) return;
-        const where = pos ?? editor.state.selection.from;
-        editor.chain().focus().insertContentAt(where, attachmentNode(att, item.kind)).run();
+        if (!editor || editor.isDestroyed || leftBefore(asked, item.filename)) return;
+        editor.chain().focus().insertContentAt(dropPos(pos), attachmentNode(att, item.kind)).run();
         pos = editor.state.selection.to;
       } catch (err) {
         console.error("Failed to attach a dropped file:", err);
@@ -975,14 +1021,14 @@
    *  and put where the drop landed, in the order they came. */
   async function insertDroppedPaths(paths, at) {
     if (!editor) return;
+    const asked = pageId;
     let pos = at;
     for (const path of paths) {
       try {
         const att = await attachmentAdd(path);
-        if (!editor || editor.isDestroyed) return;
+        if (!editor || editor.isDestroyed || leftBefore(asked, att.filename)) return;
         const kind = isInsertableImage({ name: att.filename, type: att.mime_type }) ? "image" : "file";
-        const where = pos ?? editor.state.selection.from;
-        editor.chain().focus().insertContentAt(where, attachmentNode(att, kind)).run();
+        editor.chain().focus().insertContentAt(dropPos(pos), attachmentNode(att, kind)).run();
         pos = editor.state.selection.to;
       } catch (err) {
         console.error("Failed to attach a dropped file:", path, err);
@@ -995,8 +1041,10 @@
    *  command line): stored and put at the end of the page. */
   export async function attachFromPath(path) {
     if (!editor || locked()) { onNotice(lockedNote()); return false; }
+    const asked = pageId;
     try {
       const att = await attachmentAdd(path);
+      if (editor.isDestroyed || leftBefore(asked, att.filename)) return false;
       const kind = isInsertableImage({ name: att.filename, type: att.mime_type }) ? "image" : "file";
       editor.chain().insertContentAt(editor.state.doc.content.size, attachmentNode(att, kind)).run();
       return true;
@@ -1009,6 +1057,7 @@
 
   export async function insertImageFile(file) {
     if (!editor) return;
+    const asked = pageId;
     try {
       // By type first, then extension (src/lib/editor/image-file.js).
       if (!isInsertableImage(file)) return;
@@ -1017,6 +1066,7 @@
       // they get a blob_hash, an attachments row and a per-image sync
       // decision, which starts where this device's sync is.
       const att = await attachmentAddBytes(new Uint8Array(buf), imageFilename(file), file.type || null);
+      if (editor.isDestroyed || leftBefore(asked, att.filename)) return;
       editor.chain().focus().insertContent({
         type: "attachment",
         attrs: {
@@ -1105,8 +1155,11 @@
     if (guarded) { onNotice(NEWER_VERSION_LINE); return null; }
     const positions = nodePositions;
     let pinContent = content;
+    const from = heldPageId ?? pageId;
     try {
-      const newPin = await createPin(lineageId || null, pageId, category, pinContent, title);
+      const newPin = await createPin(lineageId || null, from, category, pinContent, title);
+      // Its page was left meanwhile: the positions are another page's now.
+      if ((heldPageId ?? pageId) !== from) { onPinCreated(); return newPin ?? null; }
       // Stamp the pin's id onto the source node(s) so future syncs find them
       // deterministically, regardless of how the content gets edited.
       if (newPin?.id && positions.length > 0 && editor) {
@@ -1418,6 +1471,15 @@
     requestAnimationFrame(() => {
       if (editor && !editor.isDestroyed) editor.commands.focus("end");
     });
+  }
+
+  /** The caret goes to the end of what was selected and takes the focus:
+   *  the words were pinned, and typing on must not write over them. */
+  export function leaveSelection() {
+    if (!editor || editor.isDestroyed || locked()) return;
+    const { empty, to } = editor.state.selection;
+    if (!empty) editor.commands.setTextSelection(to);
+    editor.view.focus();
   }
 
   export function getWordCount() {

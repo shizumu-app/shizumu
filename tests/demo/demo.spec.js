@@ -107,3 +107,29 @@ test("search finds a seeded page by its content", async ({ page }) => {
   await page.getByPlaceholder("search your writing").fill("harbour");
   await expect(page.getByText(/harbour at dusk/)).toBeVisible();
 });
+
+test("typing on after a selection is pinned leaves the pinned words alone", async ({ page }) => {
+  await openDemo(page);
+  await page.locator(".ProseMirror").click();
+  await page.keyboard.type("we meet at the harbour gate");
+  await page.keyboard.press("Shift+Home");
+  await page.locator('.bubble-btn[title="pin selection"]').click();
+  await page.locator(".share-popup input").waitFor();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => page.evaluate(() => document.querySelector(".ProseMirror").editor.state.selection.empty)).toBe(true);
+  await page.keyboard.type(" and sail");
+  await expect(page.locator(".ProseMirror")).toContainText("we meet at the harbour gate and sail");
+});
+
+test("words typed straight after a new block are never cut between it and its title", async ({ page }) => {
+  await openDemo(page);
+  await page.locator(".ProseMirror").click();
+  for (const block of ["blockquote", "decision", "outline"]) {
+    await page.keyboard.type(`/${block}`);
+    await page.locator(".slash-command-row").filter({ has: page.locator(".slash-command-title", { hasText: new RegExp(`^\\s*${block}\\s*$`) }) }).first().click();
+    await page.keyboard.type("the night boat");
+    // Whole in one place: its title or its first line.
+    await expect.poll(() => page.evaluate(() => JSON.stringify(document.querySelector(".ProseMirror").editor.getJSON())), { message: block }).toContain('"the night boat"');
+    await page.evaluate(() => { const e = document.querySelector(".ProseMirror").editor; e.commands.clearContent(); e.commands.focus(); });
+  }
+});

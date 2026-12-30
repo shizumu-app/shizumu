@@ -79,6 +79,21 @@ test("putting today's page on the book trail brings its pins", async ({ page }) 
   await expect(editor).toContainText("somewhere to go");
 });
 
+test("a trail starts on the first tap, and the field keeps the keyboard until then", async ({ page }) => {
+  await openDemo(page);
+  await typeOnToday(page, "the rope is worn at the second block");
+  await page.locator(".ph-trail-button").tap();
+  const field = page.locator('[data-sheet="trail"] .shell-field-input');
+  await field.tap();
+  await page.keyboard.type("the boat");
+  // Who has the focus as the tap lands: were it the row, the keyboard would
+  // be on its way down and the sheet moving under the finger.
+  await page.evaluate(() => document.addEventListener("click", () => { window.held = document.activeElement?.className ?? ""; }, { capture: true, once: true }));
+  await page.locator('[data-sheet="trail"] .shell-row').filter({ hasText: "start the trail" }).tap();
+  await expect(page.locator(".ph-trail-button")).toContainText("the boat");
+  expect(await page.evaluate(() => window.held)).toContain("shell-field-input");
+});
+
 test("an unavailable action explains itself", async ({ page }) => {
   await openDemo(page);
   // The shell has no export or backup control; sync is the noticed family

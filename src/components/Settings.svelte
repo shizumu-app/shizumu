@@ -1,7 +1,7 @@
 <script>
   import { onMount, onDestroy, tick } from "svelte";
   import { earlierEdits, earlierEditsAllowed, setEarlierEdits } from "../lib/earlier-edits-flag.js";
-  import { accelFromKey, accelLabel } from "../lib/shortcut-accel.js";
+  import { accelFromKey, isSuperKey, accelLabel } from "../lib/shortcut-accel.js";
   import { getGlobalShortcut, setGlobalShortcut, getStartAtLogin, setStartAtLogin, captureKeys } from "../lib/api.js";
   import { EARLIER_EDITS_NOTE } from "../shell/settings-model.js";
   import { setSetting, getSetting, setCloseToTray, deleteAllData, syncStatus, opLogStats, syncFlushNow, checkEncryptionStatus, exportPagesGui, backupDatabaseGui, sendNotification, setLockTimeout } from "../lib/api.js";
@@ -200,7 +200,12 @@
     captureTimer = null;
     captureKeys(false).catch(() => {});
   }
-  function recordShortcut() {
+  let superHeld = false;
+  function recordShortcut(e) {
+    superHeld = false;
+    // A Mac's web view does not focus a clicked button, and the keys are
+    // heard on it.
+    e.currentTarget.focus();
     shortcutNote = "press the keys…";
     shortcutRecording = true;
     captureKeys(true).catch(() => {});
@@ -213,7 +218,8 @@
     e.preventDefault();
     e.stopPropagation();
     if (e.key === "Escape") { endRecording(); shortcutNote = ""; return; }
-    const got = accelFromKey(e);
+    if (isSuperKey(e)) superHeld = true;
+    const got = accelFromKey(e, { superHeld });
     if (got.wait) return;
     endRecording();
     if (got.refuse) { shortcutNote = got.refuse; return; }
@@ -693,7 +699,7 @@
               shortcut
               {#snippet trailing()}
                 <span class="shortcut-value" data-shortcut={shortcut.value}>{shortcutRecording ? "…" : accelLabel(shortcut.value)}</span>
-                <button type="button" class="shortcut-btn" onclick={recordShortcut} onkeydown={onShortcutKey}>{shortcutRecording ? "press keys" : "change"}</button>
+                <button type="button" class="shortcut-btn" onclick={recordShortcut} onkeydown={onShortcutKey} onkeyup={(e) => { if (isSuperKey(e)) superHeld = false; }}>{shortcutRecording ? "press keys" : "change"}</button>
                 {#if shortcut.value !== "off"}
                   <button type="button" class="shortcut-btn" onclick={() => applyShortcut("off")}>turn off</button>
                 {/if}
@@ -906,7 +912,7 @@
             shortcut
             {#snippet trailing()}
               <span class="shortcut-value" data-shortcut={shortcut.value}>{shortcutRecording ? "…" : accelLabel(shortcut.value)}</span>
-              <button type="button" class="shortcut-btn" onclick={recordShortcut} onkeydown={onShortcutKey}>{shortcutRecording ? "press keys" : "change"}</button>
+              <button type="button" class="shortcut-btn" onclick={recordShortcut} onkeydown={onShortcutKey} onkeyup={(e) => { if (isSuperKey(e)) superHeld = false; }}>{shortcutRecording ? "press keys" : "change"}</button>
               {#if shortcut.value !== "off"}
                 <button type="button" class="shortcut-btn" onclick={() => applyShortcut("off")}>turn off</button>
               {/if}

@@ -76,7 +76,7 @@ describe("EditorCore asks isEchoOfPull on every save of a copy it loaded", () =>
 
   it("the first mount and every successful save record their copy too", () => {
     expect(src).toMatch(/onDocChange\(editor\.state\.doc\.toJSON\(\)\);\s*\/\/[^\n]*\n(\s*\/\/[^\n]*\n)*\s*pulledJson = JSON\.stringify\(editor\.getJSON\(\)\);/);
-    expect(src).toMatch(/await sendSave\(pageId, json, yjsBytes\);\s*pulledJson = json;\s*saveSucceeded\(\);/);
+    expect(src).toMatch(/await sendSave\(heldPageId \?\? pageId, json, yjsBytes\);\s*pulledJson = json;\s*saveSucceeded\(\);/);
   });
 });
 

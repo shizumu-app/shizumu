@@ -9,19 +9,28 @@ const MODIFIER_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "Super", "OS",
  * @returns {{ accel: string } | { wait: true } | { refuse: string }}
  *   wait: only modifiers so far; refuse: a key alone, which would steal it
  *   from every other app.
+ * @param {{ superHeld?: boolean }} [held]  linux's web view (WebKitGTK) gives
+ *   a Super press as its own key and never sets metaKey on the next one, so
+ *   the caller says whether it is down (isSuperKey).
  */
-export function accelFromKey(e) {
+export function accelFromKey(e, { superHeld = false } = {}) {
   if (!e || MODIFIER_KEYS.has(e.key)) return { wait: true };
   const mods = [];
-  if (e.metaKey) mods.push("super");
+  if (e.metaKey || superHeld) mods.push("super");
   if (e.ctrlKey) mods.push("ctrl");
   if (e.altKey) mods.push("alt");
   if (e.shiftKey) mods.push("shift");
   const key = keyName(e);
   if (!key) return { refuse: "that key cannot be a shortcut." };
-  if (mods.length === 0) return { refuse: "add ctrl, alt or super, so the key still works everywhere else." };
+  // Shift and a letter is a capital: as a shortcut it would take that letter
+  // from every app. Shift and F9 types nothing.
+  const typesNothing = /^f\d+$/.test(key);
+  if (mods.length === 0 || (mods.length === 1 && mods[0] === "shift" && !typesNothing)) return { refuse: "add ctrl, alt or super, so the key still works everywhere else." };
   return { accel: [...mods, key].join("+") };
 }
+
+/** Is this the Super (Windows, Command) key itself? */
+export const isSuperKey = (e) => ["Super", "Meta", "OS"].includes(e?.key);
 
 function keyName(e) {
   const code = e.code || "";

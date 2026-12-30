@@ -796,8 +796,19 @@
       // to the canonical. If today has real writing, append it to the
       // canonical (under a today dayMarker) — same final state as if the
       // trail had been selected before writing.
-      const hasContent = contentJsonHasRealContent(page.content_json);
+      //
+      // Asked of the page as it is on screen, and stored first: `page` is the
+      // copy it was loaded with, and typing never updates that. A page opened
+      // blank and written on read as blank here, and was deleted.
+      const hasContent = contentJsonHasRealContent(flowModeRef?.getEditor?.()?.getJSON?.() ?? page.content_json);
       if (hasContent) {
+        const sourceId = page.id;
+        const stored = await flowModeRef?.flushPendingSave?.();
+        if (page?.id !== sourceId) return;
+        if (stored === false) {
+          showTrailWarning("this page isn't saved yet, so it stays here for now");
+          return;
+        }
         try {
           const merged = await appendPageToCanonical(page.id, lid);
           if (merged) {
@@ -2061,6 +2072,11 @@
   }
   @media (max-width: 480px), (orientation: landscape) and (max-height: 480px) {
     .bottom-bar { padding: var(--space-2) 0 var(--space-1); }
+  }
+  /* The "?" (ShortcutHelp) is fixed in the window's corner. In a narrower
+     window the bar reaches that corner, and the "?" lay on the gear. */
+  @media (min-width: 481px) and (max-width: 1024px) and (pointer: fine) {
+    .bottom-bar { padding-right: 2.5rem; }
   }
   /* Hide the bottom-bar (page nav + word count + cog) when any
      BottomSheet or Modal is open. Both overlays' z-index (9999 / 201)

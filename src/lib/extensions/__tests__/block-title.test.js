@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { armTitleFocus } from "../title-slot.js";
 import { BlockTitle, isBoardType, BLOCK_TITLE_BOARD_TYPES } from "../block-title.js";
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
@@ -517,5 +518,52 @@ describe("Title slot auto-focus after slash creation (Task 8 Part B)", () => {
       editor.destroy();
       h.remove();
     }
+  });
+});
+
+describe("the title takes the caret only while nothing is written yet", () => {
+  const frames = async (n) => { for (let i = 0; i < n; i++) await new Promise((r) => requestAnimationFrame(r)); };
+  const make = () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const editor = new Editor({ element: host, extensions: [StarterKit, BlockTitle], content: "<p></p>" });
+    editor.commands.insertContent({ type: "blockquote", content: [{ type: "paragraph" }] });
+    let pos = -1;
+    editor.state.doc.forEach((n, at) => { if (n.type.name === "blockquote") pos = at; });
+    armTitleFocus(editor, pos);
+    return { host, editor, pos };
+  };
+
+  it("goes to the title of a new block", async () => {
+    const { host, editor } = make();
+    await frames(4);
+    expect(document.activeElement).toBe(host.querySelector("input"));
+    editor.destroy(); host.remove();
+  });
+
+  // On a slow frame the first letters are in the block before the title is
+  // ready. Taking the caret then split a word in two: "the nigh" in the list,
+  // "t boat" as its title (Safari's engine, 29 dec).
+  it("leaves the caret where the first letters already went", async () => {
+    const { host, editor, pos } = make();
+    editor.view.dispatch(editor.state.tr.insertText("the nigh", pos + 2));
+    await frames(4);
+    expect(document.activeElement).not.toBe(host.querySelector("input"));
+    expect(editor.extensionStorage.blockTitle.pendingFocusPos).toBeNull();
+    editor.destroy(); host.remove();
+  });
+
+  // The title takes the caret one frame after it decides to. Letters typed
+  // in that very frame were cut off just the same: "the ni" in a quote,
+  // "ght boat quote" as its title.
+  it.each([1, 2, 3])("asks again as it takes the caret (letters after frame %i)", async (n) => {
+    const { host, editor, pos } = make();
+    await frames(n);
+    const slot = host.querySelector("input");
+    if (document.activeElement === slot) { editor.destroy(); host.remove(); return; }
+    editor.view.dispatch(editor.state.tr.insertText("the ni", pos + 2));
+    await frames(4);
+    expect(document.activeElement).not.toBe(slot);
+    editor.destroy(); host.remove();
   });
 });

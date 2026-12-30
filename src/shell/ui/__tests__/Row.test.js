@@ -163,22 +163,27 @@ describe("Row", () => {
   it("keeps the editor's focus when asked, and still acts on click", () => {
     // The insert sheet's rows: a tap that moved focus blurred the editor
     // and dropped the keyboard (the third device pass). Cancelling
-    // pointerdown keeps focus where it is; the click still runs the row.
+    // mousedown is what moves focus; cancelled, focus stays and the click
+    // still runs the row. The press itself is left alone: cancelled, Safari's
+    // engine sent no click after a finger's tap (29 dec).
     const onSelect = vi.fn();
     const { target } = render(Row, { label: "q&a", onSelect, keepFocus: true });
     const row = target.querySelector(".shell-row");
-    const down = new PointerEvent("pointerdown", { bubbles: true, cancelable: true });
+    const press = new PointerEvent("pointerdown", { bubbles: true, cancelable: true });
+    row.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(false);
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     row.dispatchEvent(down);
     expect(down.defaultPrevented).toBe(true);
     row.click();
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
-  it("leaves pointerdown alone by default", () => {
-    // A row in settings has no editor to keep, and a cancelled pointerdown
+  it("leaves the focus alone by default", () => {
+    // A row in settings has no editor to keep, and a cancelled mousedown
     // on it would only cost the button its focus ring.
     const { target } = render(Row, { label: "tone", onSelect: vi.fn() });
-    const down = new PointerEvent("pointerdown", { bubbles: true, cancelable: true });
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     target.querySelector(".shell-row").dispatchEvent(down);
     expect(down.defaultPrevented).toBe(false);
   });

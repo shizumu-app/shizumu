@@ -1,3 +1,5 @@
+import { hasWriting } from "./has-writing.js";
+
 /**
  * Get today's date as YYYY-MM-DD string using LOCAL time (not UTC).
  * The backend uses chrono::Local::now(), so the frontend must match.
@@ -49,22 +51,11 @@ export function contentJsonHasDayMarker(contentJson, date) {
   );
 }
 
-// Mirrors Rust is_page_empty: the page counts as having real content when
-// its TipTap doc yields any non-whitespace text. DayMarkers, empty paragraphs,
-// and pure-whitespace runs don't count.
+// Mirrors Rust is_page_empty: a page has real content when something is
+// written on it, by the one rule for that (has-writing.js). DayMarkers, empty
+// paragraphs and spaces don't count.
 export function contentJsonHasRealContent(contentJson) {
-  const doc = parseContentJson(contentJson);
-  if (!doc) return false;
-  const stack = [doc];
-  while (stack.length) {
-    const n = stack.pop();
-    if (!n || typeof n !== "object") continue;
-    if (typeof n.text === "string" && n.text.trim().length > 0) return true;
-    if (Array.isArray(n.content)) {
-      for (const child of n.content) stack.push(child);
-    }
-  }
-  return false;
+  return hasWriting(parseContentJson(contentJson));
 }
 
 // Mirrors Rust is_page_relevant. A focus is "worth surfacing" when the user

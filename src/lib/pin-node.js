@@ -83,3 +83,20 @@ export function stampedPinIds(node) {
   }
   return [...ids];
 }
+
+/**
+ * What a page's doc holds of this pin, in the shape a pin is stored in: its
+ * one block, or a doc of all of them. Null when it holds none.
+ * @param {any} doc  TipTap JSON
+ * @param {string} pinId
+ */
+export function pinnedOn(doc, pinId) {
+  const found = [];
+  const walk = (node) => {
+    if (holdsPin(node, pinId)) { found.push(node); return; }
+    if (Array.isArray(node?.content)) node.content.forEach(walk);
+  };
+  walk(doc);
+  if (!found.length) return null;
+  return found.length === 1 ? found[0] : { type: "doc", content: found };
+}

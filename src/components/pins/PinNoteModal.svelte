@@ -12,31 +12,14 @@
   can't be expressed inside Modal's single-string title slot.
 -->
 <script>
-  import { holdsPin } from "../../lib/pin-node.js";
+  import { pinnedOn } from "../../lib/pin-node.js";
   import { onMount, onDestroy } from "svelte";
   import { fade } from "../../lib/motion.js";
   import Chip from "../../lib/ui/Chip.svelte";
   import Button from "../../lib/ui/Button.svelte";
   import { resolvePinDivergence, getPage } from "../../lib/api.js";
   import { navPush, navClose } from "../../lib/navstack.js";
-
-  // Walk a ProseMirror doc and return the first node whose attrs.pinId
-  // matches the given id. The note pin's source could be any node
-  // type — paragraph, list item, qa pair, etc. — so we just match on
-  // the pinId attribute and serialize whatever we find.
-  function findNodeWithPinId(node, pinId) {
-    if (!node || typeof node !== "object") return null;
-    // holdsPin, not a bare pinId match: an @-mention of this pin carries
-    // the same id and is not its content (src/lib/pin-node.js).
-    if (holdsPin(node, pinId)) return node;
-    if (Array.isArray(node.content)) {
-      for (const child of node.content) {
-        const hit = findNodeWithPinId(child, pinId);
-        if (hit) return hit;
-      }
-    }
-    return null;
-  }
+  import { escapeCloses } from "../../lib/pin-modal-escape.js";
 
   function extractTextFromNode(node) {
     const parts = [];
@@ -58,10 +41,10 @@
         return;
       }
       try {
-        const page = await getPage(null, null, pin.source_page_id);
+        const { page } = (await getPage(null, null, pin.source_page_id)) ?? {};
         const raw = page?.content_json;
         const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
-        const found = doc ? findNodeWithPinId(doc, pin.id) : null;
+        const found = doc ? pinnedOn(doc, pin.id) : null;
         if (!found) {
           alert("source no longer found — pin kept as-is");
           await resolvePinDivergence(pin.id, "keep");
@@ -199,7 +182,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="modal-bg" onclick={saveAndClose} transition:fade={{ duration: 120 }}>
+<div class="modal-bg" use:escapeCloses={saveAndClose} onclick={saveAndClose} transition:fade={{ duration: 120 }}>
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="modal" onclick={(e) => e.stopPropagation()}>
